@@ -10,8 +10,12 @@ import {
 } from "../types";
 
 import { generateAiText } from "./aiProvider.service";
+
 import { TopicSource } from "./academicContent.service";
-import type { QuestionPaperSourceMode } from "./document.service";
+
+import type {
+  QuestionPaperSourceMode,
+} from "./document.service";
 
 import {
   QuestionType,
@@ -62,7 +66,9 @@ const QB_COLUMNS = `
 /* Normalisation                                                              */
 /* -------------------------------------------------------------------------- */
 
-export function normalizeQuestionText(text: string): string {
+export function normalizeQuestionText(
+  text: string
+): string {
   return text
     .toLowerCase()
     .replace(/[^\w\s]/g, "")
@@ -74,23 +80,22 @@ export function normalizeQuestionText(text: string): string {
 /* Source leak protection                                                     */
 /* -------------------------------------------------------------------------- */
 
-function containsQuestionSourceLeak(text: string): boolean {
+function containsQuestionSourceLeak(
+  text: string
+): boolean {
   const value = text.trim();
 
   const forbiddenPatterns: RegExp[] = [
     /\b[A-Za-z0-9_.-]+\.pdf\b/i,
-
-    /\bedugen\s*ai\b/i,
-
+    /\bedugen\s+ai\b/i,
     /\bpage\s+\d+\b/i,
-
     /\bp\.\s*\d+\b/i,
 
     /\baccording\s+to\s+(?:the\s+)?(?:(?:provided|uploaded|approved|given)\s+)?(?:context|material|materials|document|documents|pdf|file|source|sources)\b/i,
 
     /\bbased\s+on\s+(?:the\s+)?(?:(?:provided|uploaded|approved|given)\s+)?(?:context|material|materials|document|documents|pdf|file|source|sources)\b/i,
 
-    /\bfrom\s+(?:the\s+)?(?:(?:provided|uploaded|approved|given)\s+)(?:context|material|materials|document|documents|source|sources)\b/i,
+    /\bfrom\s+(?:the\s+)?(?:(?:provided|uploaded|approved|given)\s+)?(?:context|material|materials|document|documents|pdf|file|source|sources)\b/i,
 
     /\bprovided\s+(?:academic\s+)?(?:context|material|materials|document|documents|source|sources)\b/i,
 
@@ -101,20 +106,18 @@ function containsQuestionSourceLeak(text: string): boolean {
     /\bretrieved\s+(?:context|chunk|chunks|material|document)\b/i,
 
     /\bcontext\s+above\b/i,
-
     /\bcontext\s+below\b/i,
 
     /\bsource\s+(?:document|file|material)\b/i,
 
     /\bdocument\s+(?:name|title)\b/i,
-
     /\bfile\s+(?:name|title)\b/i,
 
     /\b(?:given|supplied)\s+(?:text|content|document|material)\b/i,
   ];
 
-  return forbiddenPatterns.some((pattern) =>
-    pattern.test(value)
+  return forbiddenPatterns.some(
+    (pattern) => pattern.test(value)
   );
 }
 
@@ -122,14 +125,34 @@ function containsQuestionSourceLeak(text: string): boolean {
 /* Safe topic label                                                           */
 /* -------------------------------------------------------------------------- */
 
-function safeTopicLabel(topicLabel: string): string {
+function safeTopicLabel(
+  topicLabel: string
+): string {
   const cleaned = topicLabel
-    .replace(/[A-Za-z0-9_(). -]+\.pdf/gi, "")
-    .replace(/\bpage\s+\d+\b/gi, "")
-    .replace(/\bp\.\s*\d+\b/gi, "")
-    .replace(/\bedugen\s*ai\b/gi, "")
-    .replace(/[\_|]+/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(
+      /[A-Za-z0-9_(). -]+\.pdf/gi,
+      ""
+    )
+    .replace(
+      /\bpage\s+\d+\b/gi,
+      ""
+    )
+    .replace(
+      /\bp\.\s*\d+\b/gi,
+      ""
+    )
+    .replace(
+      /\bedugen\s+ai\b/gi,
+      ""
+    )
+    .replace(
+      /[\\_|]+/g,
+      " "
+    )
+    .replace(
+      /\s+/g,
+      " "
+    )
     .trim();
 
   return cleaned.length >= 3
@@ -160,8 +183,9 @@ export interface CreateQuestionBankItemInput {
 export async function createQuestionBankItem(
   input: CreateQuestionBankItemInput
 ): Promise<QuestionBankRow> {
-  const result = await pool.query<QuestionBankRow>(
-    `
+  const result =
+    await pool.query<QuestionBankRow>(
+      `
       INSERT INTO question_bank
       (
         subject_id,
@@ -183,23 +207,23 @@ export async function createQuestionBankItem(
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
       )
       RETURNING ${QB_COLUMNS}
-    `,
-    [
-      input.subjectId,
-      input.unitId,
-      input.topicId,
-      input.questionText.trim(),
-      input.marks,
-      input.difficulty,
-      input.bloomLevel,
-      input.courseOutcomeId,
-      input.questionType,
-      input.source,
-      input.sourceDocumentId,
-      input.createdBy,
-      input.isApproved,
-    ]
-  );
+      `,
+      [
+        input.subjectId,
+        input.unitId,
+        input.topicId,
+        input.questionText.trim(),
+        input.marks,
+        input.difficulty,
+        input.bloomLevel,
+        input.courseOutcomeId,
+        input.questionType,
+        input.source,
+        input.sourceDocumentId,
+        input.createdBy,
+        input.isApproved,
+      ]
+    );
 
   return result.rows[0];
 }
@@ -207,14 +231,15 @@ export async function createQuestionBankItem(
 export async function getQuestionBankItemById(
   id: string
 ): Promise<QuestionBankRow | null> {
-  const result = await pool.query<QuestionBankRow>(
-    `
+  const result =
+    await pool.query<QuestionBankRow>(
+      `
       SELECT ${QB_COLUMNS}
       FROM question_bank
       WHERE id = $1
-    `,
-    [id]
-  );
+      `,
+      [id]
+    );
 
   return result.rows[0] ?? null;
 }
@@ -234,8 +259,9 @@ export async function updateQuestionBankItem(
   id: string,
   input: UpdateQuestionBankItemInput
 ): Promise<QuestionBankRow | null> {
-  const result = await pool.query<QuestionBankRow>(
-    `
+  const result =
+    await pool.query<QuestionBankRow>(
+      `
       UPDATE question_bank
       SET
         question_text = $1,
@@ -249,19 +275,19 @@ export async function updateQuestionBankItem(
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $9
       RETURNING ${QB_COLUMNS}
-    `,
-    [
-      input.questionText.trim(),
-      input.marks,
-      input.difficulty,
-      input.bloomLevel,
-      input.courseOutcomeId,
-      input.questionType,
-      input.unitId,
-      input.topicId,
-      id,
-    ]
-  );
+      `,
+      [
+        input.questionText.trim(),
+        input.marks,
+        input.difficulty,
+        input.bloomLevel,
+        input.courseOutcomeId,
+        input.questionType,
+        input.unitId,
+        input.topicId,
+        id,
+      ]
+    );
 
   return result.rows[0] ?? null;
 }
@@ -270,17 +296,21 @@ export async function setQuestionBankApproval(
   id: string,
   isApproved: boolean
 ): Promise<QuestionBankRow | null> {
-  const result = await pool.query<QuestionBankRow>(
-    `
+  const result =
+    await pool.query<QuestionBankRow>(
+      `
       UPDATE question_bank
       SET
         is_approved = $1,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $2
       RETURNING ${QB_COLUMNS}
-    `,
-    [isApproved, id]
-  );
+      `,
+      [
+        isApproved,
+        id,
+      ]
+    );
 
   return result.rows[0] ?? null;
 }
@@ -289,17 +319,21 @@ export async function setQuestionBankActiveStatus(
   id: string,
   isActive: boolean
 ): Promise<QuestionBankRow | null> {
-  const result = await pool.query<QuestionBankRow>(
-    `
+  const result =
+    await pool.query<QuestionBankRow>(
+      `
       UPDATE question_bank
       SET
         is_active = $1,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $2
       RETURNING ${QB_COLUMNS}
-    `,
-    [isActive, id]
-  );
+      `,
+      [
+        isActive,
+        id,
+      ]
+    );
 
   return result.rows[0] ?? null;
 }
@@ -309,15 +343,15 @@ export async function deleteQuestionBankItem(
 ): Promise<void> {
   await pool.query(
     `
-      DELETE FROM question_bank
-      WHERE id = $1
+    DELETE FROM question_bank
+    WHERE id = $1
     `,
     [id]
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* List / filter                                                              */
+/* List / Filter                                                              */
 /* -------------------------------------------------------------------------- */
 
 export interface QuestionBankFilters {
@@ -342,40 +376,60 @@ export async function listQuestionBank(
     "subject_id = $1",
   ];
 
-  const values: unknown[] = [subjectId];
+  const values: unknown[] = [
+    subjectId,
+  ];
 
   const add = (
-    expression: string,
+    expr: string,
     value: unknown
   ) => {
     values.push(value);
 
     conditions.push(
-      `${expression} = $${values.length}`
+      `${expr} = $${values.length}`
     );
   };
 
   if (filters.unitId !== undefined) {
-    add("unit_id", filters.unitId);
+    add(
+      "unit_id",
+      filters.unitId
+    );
   }
 
   if (filters.topicId !== undefined) {
-    add("topic_id", filters.topicId);
+    add(
+      "topic_id",
+      filters.topicId
+    );
   }
 
   if (filters.marks !== undefined) {
-    add("marks", filters.marks);
+    add(
+      "marks",
+      filters.marks
+    );
   }
 
   if (filters.difficulty !== undefined) {
-    add("difficulty", filters.difficulty);
+    add(
+      "difficulty",
+      filters.difficulty
+    );
   }
 
   if (filters.bloomLevel !== undefined) {
-    add("bloom_level", filters.bloomLevel);
+    add(
+      "bloom_level",
+      filters.bloomLevel
+    );
   }
 
-  if (filters.courseOutcomeId !== undefined) {
+  if (
+    filters.courseOutcomeId !==
+    undefined
+  ) {
     add(
       "course_outcome_id",
       filters.courseOutcomeId
@@ -383,17 +437,26 @@ export async function listQuestionBank(
   }
 
   if (filters.source !== undefined) {
-    add("source", filters.source);
+    add(
+      "source",
+      filters.source
+    );
   }
 
-  if (filters.isApproved !== undefined) {
+  if (
+    filters.isApproved !==
+    undefined
+  ) {
     add(
       "is_approved",
       filters.isApproved
     );
   }
 
-  if (filters.isActive !== undefined) {
+  if (
+    filters.isActive !==
+    undefined
+  ) {
     add(
       "is_active",
       filters.isActive
@@ -401,31 +464,36 @@ export async function listQuestionBank(
   }
 
   if (filters.search) {
-    values.push(`%${filters.search}%`);
+    values.push(
+      `%${filters.search}%`
+    );
 
     conditions.push(
       `question_text ILIKE $${values.length}`
     );
   }
 
-  const where = `
-    WHERE ${conditions.join(" AND ")}
-  `;
+  const where =
+    `WHERE ${conditions.join(
+      " AND "
+    )}`;
 
-  const countResult = await pool.query<{
-    count: string;
-  }>(
-    `
+  const countResult =
+    await pool.query<{
+      count: string;
+    }>(
+      `
       SELECT COUNT(*)
       FROM question_bank
       ${where}
-    `,
-    values
-  );
+      `,
+      values
+    );
 
-  const total = Number(
-    countResult.rows[0]?.count ?? 0
-  );
+  const total =
+    Number(
+      countResult.rows[0]?.count ?? 0
+    );
 
   const dataValues = [
     ...values,
@@ -436,12 +504,12 @@ export async function listQuestionBank(
   const result =
     await pool.query<QuestionBankRow>(
       `
-        SELECT ${QB_COLUMNS}
-        FROM question_bank
-        ${where}
-        ORDER BY created_at DESC
-        LIMIT $${dataValues.length - 1}
-        OFFSET $${dataValues.length}
+      SELECT ${QB_COLUMNS}
+      FROM question_bank
+      ${where}
+      ORDER BY created_at DESC
+      LIMIT $${dataValues.length - 1}
+      OFFSET $${dataValues.length}
       `,
       dataValues
     );
@@ -454,7 +522,7 @@ export async function listQuestionBank(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Approved question-bank lookup                                              */
+/* Approved bank query                                                        */
 /* -------------------------------------------------------------------------- */
 
 export interface ApprovedBankQuestionFilters {
@@ -477,24 +545,32 @@ export async function findApprovedBankQuestions(
     "is_active = TRUE",
   ];
 
-  const values: unknown[] = [subjectId];
+  const values: unknown[] = [
+    subjectId,
+  ];
 
   const add = (
-    expression: string,
+    expr: string,
     value: unknown
   ) => {
     values.push(value);
 
     conditions.push(
-      `${expression} = $${values.length}`
+      `${expr} = $${values.length}`
     );
   };
 
   if (filters.unitId != null) {
-    add("unit_id", filters.unitId);
+    add(
+      "unit_id",
+      filters.unitId
+    );
   }
 
-  if (filters.difficulty !== undefined) {
+  if (
+    filters.difficulty !==
+    undefined
+  ) {
     add(
       "difficulty",
       filters.difficulty
@@ -502,17 +578,26 @@ export async function findApprovedBankQuestions(
   }
 
   if (filters.marks !== undefined) {
-    add("marks", filters.marks);
+    add(
+      "marks",
+      filters.marks
+    );
   }
 
-  if (filters.bloomLevel !== undefined) {
+  if (
+    filters.bloomLevel !==
+    undefined
+  ) {
     add(
       "bloom_level",
       filters.bloomLevel
     );
   }
 
-  if (filters.courseOutcomeId != null) {
+  if (
+    filters.courseOutcomeId !=
+    null
+  ) {
     add(
       "course_outcome_id",
       filters.courseOutcomeId
@@ -523,30 +608,35 @@ export async function findApprovedBankQuestions(
     filters.excludeIds &&
     filters.excludeIds.length > 0
   ) {
-    values.push(filters.excludeIds);
+    values.push(
+      filters.excludeIds
+    );
 
     conditions.push(
       `id != ALL($${values.length}::uuid[])`
     );
   }
 
-  const fetchLimit = Math.max(
-    limit * 4,
-    40
-  );
+  const fetchLimit =
+    Math.max(
+      limit * 4,
+      40
+    );
 
   values.push(fetchLimit);
 
   const result =
     await pool.query<QuestionBankRow>(
       `
-        SELECT ${QB_COLUMNS}
-        FROM question_bank
-        WHERE ${conditions.join(" AND ")}
-        ORDER BY
-          usage_count ASC,
-          RANDOM()
-        LIMIT $${values.length}
+      SELECT ${QB_COLUMNS}
+      FROM question_bank
+      WHERE ${conditions.join(
+        " AND "
+      )}
+      ORDER BY
+        usage_count ASC,
+        RANDOM()
+      LIMIT $${values.length}
       `,
       values
     );
@@ -558,7 +648,10 @@ export async function findApprovedBankQuestions(
           row.question_text
         )
     )
-    .slice(0, limit);
+    .slice(
+      0,
+      limit
+    );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -574,19 +667,22 @@ export async function markQuestionBankItemsUsed(
 
   await pool.query(
     `
-      UPDATE question_bank
-      SET
-        usage_count = usage_count + 1,
-        last_used_at = CURRENT_TIMESTAMP,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ANY($1::uuid[])
+    UPDATE question_bank
+    SET
+      usage_count =
+        usage_count + 1,
+      last_used_at =
+        CURRENT_TIMESTAMP,
+      updated_at =
+        CURRENT_TIMESTAMP
+    WHERE id = ANY($1::uuid[])
     `,
     [ids]
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* AI generation input                                                        */
+/* AI Generation Types                                                        */
 /* -------------------------------------------------------------------------- */
 
 export interface GenerateQuestionsInput {
@@ -602,9 +698,13 @@ export interface GenerateQuestionsInput {
 
   questionCount: number;
 
-  sourceMode?: QuestionPaperSourceMode | null;
+  sourceMode?:
+    | QuestionPaperSourceMode
+    | null;
 
-  questionType?: QuestionType | null;
+  questionType?:
+    | QuestionType
+    | null;
 }
 
 export interface GenerateQuestionsResult {
@@ -616,55 +716,58 @@ export interface GenerateQuestionsResult {
 }
 
 /* -------------------------------------------------------------------------- */
-/* AI diversity                                                               */
+/* AI Candidate Diversity                                                     */
 /* -------------------------------------------------------------------------- */
 
-const AI_GENERATION_NEAR_DUPLICATE_THRESHOLD = 0.78;
+const AI_GENERATION_NEAR_DUPLICATE_THRESHOLD =
+  0.78;
 
-const AI_GENERATION_STOP_WORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "are",
-  "as",
-  "be",
-  "by",
-  "define",
-  "describe",
-  "discuss",
-  "explain",
-  "for",
-  "from",
-  "how",
-  "identify",
-  "in",
-  "is",
-  "list",
-  "of",
-  "on",
-  "or",
-  "outline",
-  "state",
-  "the",
-  "to",
-  "using",
-  "what",
-  "which",
-  "why",
-  "with",
-  "write",
-]);
+const AI_GENERATION_STOP_WORDS =
+  new Set([
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "be",
+    "by",
+    "define",
+    "describe",
+    "discuss",
+    "explain",
+    "for",
+    "from",
+    "how",
+    "identify",
+    "in",
+    "is",
+    "list",
+    "of",
+    "on",
+    "or",
+    "outline",
+    "state",
+    "the",
+    "to",
+    "using",
+    "what",
+    "which",
+    "why",
+    "with",
+    "write",
+  ]);
 
 function generationSimilarityTokens(
   text: string
 ): string[] {
   return normalizeQuestionText(text)
     .split(/[^a-z0-9]+/i)
-    .map((token) =>
-      token.trim().toLowerCase()
+    .map(
+      (token: string) =>
+        token.trim().toLowerCase()
     )
     .filter(
-      (token) =>
+      (token: string) =>
         token.length > 1 &&
         !AI_GENERATION_STOP_WORDS.has(
           token
@@ -693,13 +796,20 @@ function generatedQuestionSimilarity(
     return 0;
   }
 
-  const firstSet = new Set(first);
-  const secondSet = new Set(second);
+  const firstSet =
+    new Set(first);
+
+  const secondSet =
+    new Set(second);
 
   let intersection = 0;
 
-  for (const token of firstSet) {
-    if (secondSet.has(token)) {
+  for (
+    const token of firstSet
+  ) {
+    if (
+      secondSet.has(token)
+    ) {
       intersection += 1;
     }
   }
@@ -710,10 +820,11 @@ function generatedQuestionSimilarity(
       ...secondSet,
     ]).size;
 
-  const smaller = Math.min(
-    firstSet.size,
-    secondSet.size
-  );
+  const smaller =
+    Math.min(
+      firstSet.size,
+      secondSet.size
+    );
 
   const jaccard =
     union > 0
@@ -740,10 +851,14 @@ function isNearDuplicateGeneratedQuestion(
       candidate
     );
 
-  for (const existing of existingTexts) {
+  for (
+    const existing of existingTexts
+  ) {
     if (
       normalizedCandidate ===
-      normalizeQuestionText(existing)
+      normalizeQuestionText(
+        existing
+      )
     ) {
       return true;
     }
@@ -763,42 +878,25 @@ function isNearDuplicateGeneratedQuestion(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Marks guidance                                                             */
+/* Marks depth guidance                                                       */
 /* -------------------------------------------------------------------------- */
 
 function marksDepthGuidance(
   marks: number
 ): string {
   if (marks <= 2) {
-    return `
-Use one precise supported concept, definition,
-purpose, property, component, step or distinction
-suitable for a short answer.
-`;
+    return "Use one precise supported concept, definition, purpose, property, component, step or distinction suitable for a short answer.";
   }
 
   if (marks <= 6) {
-    return `
-Use a focused supported sub-topic that can be
-explained, illustrated, applied or compared with
-enough depth for a medium-length answer.
-`;
+    return "Use a focused supported sub-topic that can be explained, illustrated, applied or compared with enough depth for a medium-length answer.";
   }
 
   if (marks <= 10) {
-    return `
-Use a substantial supported concept or combine
-closely related supported sub-topics for explanation,
-application, comparison or analysis.
-`;
+    return "Use a substantial supported concept or combine closely related supported sub-topics for explanation, application, comparison or analysis.";
   }
 
-  return `
-Use a comprehensive supported theme.
-Combine multiple related sub-topics/components from
-the same permitted academic scope when necessary so
-the question has enough depth for a long answer.
-`;
+  return "Use a comprehensive supported theme. When needed, combine multiple related sub-topics/components from the same permitted academic scope so the question has enough depth for a long answer.";
 }
 
 /* -------------------------------------------------------------------------- */
@@ -820,6 +918,7 @@ const BLOOM_ACTION_VERBS: Record<
     "Where",
     "Which",
     "Who",
+    "Why",
   ],
 
   L2: [
@@ -848,7 +947,6 @@ const BLOOM_ACTION_VERBS: Record<
     "Organize",
     "Solve",
     "Utilize",
-    "Use",
   ],
 
   L4: [
@@ -908,74 +1006,8 @@ function bloomVerbGuidance(
   ].join(", ");
 }
 
-/*
- * IMPORTANT FIX:
- *
- * Previous version required the generated question
- * to literally start with the exact Bloom verb.
- *
- * That was too strict and could reject otherwise valid
- * AI questions.
- *
- * Now we only validate the leading command when it is
- * clearly present.
- */
-
-function questionUsesExpectedBloomVerb(
-  questionText: string,
-  bloomLevel: BloomLevel
-): boolean {
-  const normalized =
-    questionText
-      .trim()
-      .replace(
-        /^[\d().\-\s]+/,
-        ""
-      );
-
-  if (
-    normalized.length === 0
-  ) {
-    return false;
-  }
-
-  const lower =
-    normalized.toLowerCase();
-
-  const verbs =
-    BLOOM_ACTION_VERBS[
-      bloomLevel
-    ];
-
-  /*
-   * Accept normal question forms:
-   *
-   * What is...
-   * Explain...
-   * Compare...
-   * Apply...
-   *
-   * This prevents valid questions from being
-   * rejected just because of punctuation.
-   */
-
-  return verbs.some(
-    (verb) => {
-      const v =
-        verb.toLowerCase();
-
-      return (
-        lower === v ||
-        lower.startsWith(`${v} `) ||
-        lower.startsWith(`${v}:`) ||
-        lower.startsWith(`${v}?`)
-      );
-    }
-  );
-}
-
 /* -------------------------------------------------------------------------- */
-/* Prompt                                                                     */
+/* Question generation prompt                                                 */
 /* -------------------------------------------------------------------------- */
 
 function buildQuestionGenerationPrompt(
@@ -986,7 +1018,9 @@ function buildQuestionGenerationPrompt(
   bloomLevel: BloomLevel,
   questionCount: number,
   excludeTexts: string[],
-  questionType?: QuestionType | null
+  questionType?:
+    | QuestionType
+    | null
 ): string {
   const difficultyLabel: Record<
     QuestionDifficulty,
@@ -1014,28 +1048,20 @@ function buildQuestionGenerationPrompt(
       topicLabel
     );
 
-  const sourceScopeNote =
-    topicLabel.trim().length > 0
-      ? `
-Stay strictly within the supplied academic
-scope. Do not introduce concepts outside it.
-`
-      : `
-Stay strictly within the supplied academic context.
-`;
-
   const exclusionNote =
     excludeTexts.length > 0
       ? `
 ALREADY USED QUESTIONS:
 
-Do NOT repeat, paraphrase too closely, or generate
-a question with the same core idea as these:
+Do NOT repeat, paraphrase too closely, or generate a question with the same core idea as these:
 
 ${excludeTexts
   .slice(0, 30)
   .map(
-    (text, index) =>
+    (
+      text: string,
+      index: number
+    ) =>
       `${index + 1}. ${text}`
   )
   .join("\n")}
@@ -1047,23 +1073,24 @@ ${excludeTexts
       ? `
 QUESTION TYPE CONSTRAINT:
 
-Question type:
-${QUESTION_TYPE_LABELS[questionType]}
+- Question type: ${
+          QUESTION_TYPE_LABELS[
+            questionType
+          ]
+        }
 
-Guidance:
-${QUESTION_TYPE_PROMPT_GUIDANCE[questionType]}
-
-Follow this question type exactly.
+- ${
+          QUESTION_TYPE_PROMPT_GUIDANCE[
+            questionType
+          ]
+        }
 `
       : "";
 
   return `
-You are an experienced college faculty member
-preparing an official university-style examination
-question paper.
+You are an experienced college faculty member preparing an official university-style examination question paper.
 
-Generate exactly ${questionCount} candidate exam
-question(s).
+Generate exactly ${questionCount} candidate exam question(s).
 
 ACADEMIC TOPIC / UNIT SCOPE:
 
@@ -1074,99 +1101,69 @@ QUESTION REQUIREMENTS:
 - Each question must be worth exactly ${marks} mark(s).
 - Difficulty level: ${difficultyLabel[difficulty]}.
 - Bloom's Taxonomy level: ${bloomLabel[bloomLevel]}.
-- Preferred action verbs: ${bloomVerbGuidance(bloomLevel)}.
-
-- Every question must match the requested Bloom level.
-- Every question should preferably begin with a suitable
-  Bloom action verb or question word.
-- Do not use a lower-level command as the main command
-  when the requested Bloom level is higher.
-
-Bloom requirements:
-
-L1:
-Ask remembering or recall questions only.
-
-L2:
-Ask understanding, explanation, interpretation,
-classification or comparison questions.
-
-L3:
-Ask application, construction, modelling, usage,
-problem-solving or practical-use questions.
-
-L4:
-Ask analysis, comparison, distinction,
-classification or examination questions.
-
-L5:
-Ask evaluation, assessment, judgement,
-justification or recommendation questions.
-
-L6:
-Ask creation, design, formulation, development
-or proposal questions.
-
-- Use ONLY academically supported concepts.
-- ${sourceScopeNote}
-- ${marksDepthGuidance(marks)}
+- REQUIRED ACTION VERBS for this Bloom level: ${bloomVerbGuidance(
+    bloomLevel
+  )}.
+- Begin every generated question with ONE suitable action verb / question word from that required list.
+- Do NOT use a lower-level command verb as the leading command when the requested Bloom level is higher.
+- For L1, ask remembering/recall questions only.
+- For L2, ask understanding/explanation/interpretation/comparison questions only.
+- For L3, ask application/problem-use/model/construct/solve questions only.
+- For L4, ask analysis/comparison/distinguishing/examination questions only.
+- For L5, ask evaluation/judgement/assessment/justification questions only.
+- For L6, ask creation/design/formulation/development questions only.
+- Use ONLY academically supported concepts from the context.
+- Stay strictly within the supplied academic scope.
+- ${marksDepthGuidance(
+    marks
+  )}
 - Every question must be complete and standalone.
-- Write the question exactly as it should appear in
-  an official college question paper.
-- Use clear professional academic English.
-- Questions must be meaningfully different.
-- Do not add numbering.
-- Do not add answers.
-- Do not add explanations.
+- Write the question exactly as it should appear in an official college question paper.
+- Use clear, professional academic language.
+- The question must test the requested Bloom level and difficulty.
+- Questions must be meaningfully different from each other.
+- Do not add numbering because numbering is added separately by the question-paper system.
 
-TOPIC -> SUB-TOPIC EXPANSION:
+TOPIC -> SUB-TOPIC EXPANSION RULES:
 
-- Identify all supported sub-topics, components,
-  stages, operations, properties, mechanisms,
-  applications, advantages, limitations,
-  relationships and examples present in the academic
-  context.
-
-- A small number of topic headings does NOT mean the
-  topic is insufficient.
-
-- If one main topic contains multiple supported
-  components, create different questions from
-  different components.
-
-- For high-mark questions, combine closely related
-  supported concepts from the SAME Unit only.
-
-- Do NOT invent unrelated topics.
-
-- Do NOT move to another Unit.
-
-- Do NOT move to another source type.
+- A syllabus or note may contain only one or a few MAIN TOPICS. Do NOT treat a small number of topic headings as insufficient by itself.
+- First inspect the academic context and identify the supported sub-topics, components, stages, operations, properties, mechanisms, comparisons, applications, advantages, limitations, relationships or examples that are actually present.
+- A sub-topic may be used ONLY when the underlying concept is explicitly present or clearly supported by the supplied academic context.
+- If one main topic contains several supported sub-topics/components, generate different questions from those different aspects.
+- If multiple supported sub-topics are required to create a valid high-mark question, combine closely related sub-topics from the SAME permitted academic scope.
+- For short-mark questions, prefer one specific supported concept.
+- For long-mark questions, use deeper explanation, process, application, comparison or analysis only where the context supports it.
+- Vary the academic angle when valid: definition, purpose, working/process, component role, comparison, application, analysis, advantages/limitations, relationship or design reasoning.
+- Do NOT invent an unrelated topic merely to create variety.
+- Do NOT move to another Unit or another source type.
 
 ${questionTypeInstruction}
 
-STRICT SOURCE PRIVACY:
+STRICT SOURCE PRIVACY RULES:
 
-NEVER mention:
+- NEVER mention a PDF name.
+- NEVER mention a file name.
+- NEVER mention a document name.
+- NEVER mention a page number.
+- NEVER mention a chunk number.
+- NEVER mention a source name.
+- NEVER mention "EduGen AI".
+- NEVER mention "provided material".
+- NEVER mention "uploaded material".
+- NEVER mention "approved material".
+- NEVER mention "provided context".
+- NEVER mention "context above" or "context below".
+- NEVER write phrases such as "according to the PDF".
+- NEVER write phrases such as "according to the document".
+- NEVER write phrases such as "according to the material".
+- NEVER write phrases such as "based on the provided context".
+- NEVER reveal where the academic information came from.
 
-- PDF file names
-- file names
-- document names
-- page numbers
-- chunk numbers
-- source names
-- EduGen AI
-- provided material
-- uploaded material
-- approved material
-- provided context
-- context above
-- context below
-- RAG
-- retrieved context
+IMPORTANT:
 
-The student must only see a normal academic
-examination question.
+The academic context is only evidence for understanding the permitted course content.
+
+The student seeing the final question must NOT know that a PDF, RAG system, file, page, source, or AI system was used.
 
 ${exclusionNote}
 
@@ -1176,20 +1173,9 @@ ${contextBlock}
 
 OUTPUT FORMAT:
 
-Return ONLY a valid JSON array.
-
-The array must contain exactly
-${questionCount} question strings.
-
-Example:
-
-[
-  "Explain the significance of exploratory data analysis.",
-  "Illustrate the major stages involved in exploratory data analysis."
-]
+Return ONLY a valid JSON array containing exactly ${questionCount} question string(s).
 
 Do not include:
-
 - explanations
 - citations
 - sources
@@ -1198,6 +1184,10 @@ Do not include:
 - markdown
 - code fences
 - JSON object keys
+
+Example:
+
+["Explain the significance of exploratory data analysis.","Illustrate the major stages involved in exploratory data analysis."]
 `.trim();
 }
 
@@ -1225,43 +1215,38 @@ function parseGeneratedQuestions(
     const parsed =
       JSON.parse(cleaned);
 
-    if (Array.isArray(parsed)) {
+    if (
+      Array.isArray(parsed)
+    ) {
       return parsed.filter(
         (
           item
         ): item is string =>
-          typeof item === "string" &&
+          typeof item ===
+            "string" &&
           item.trim().length > 0
       );
     }
   } catch {
-    // fallback below
+    /* Fall through */
   }
-
-  /*
-   * Fallback for models that return:
-   *
-   * "Question 1..."
-   * "Question 2..."
-   */
 
   const matches = [
     ...cleaned.matchAll(
       /"([^"]+)"/g
     ),
   ].map(
-    (match) =>
-      match[1]
+    (match) => match[1]
   );
 
   return matches.filter(
-    (text) =>
+    (text: string) =>
       text.trim().length > 0
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* AI question generation                                                     */
+/* AI generated question-bank questions                                       */
 /* -------------------------------------------------------------------------- */
 
 export async function generateQuestionBankQuestions(
@@ -1271,20 +1256,26 @@ export async function generateQuestionBankQuestions(
   excludeTexts: string[] = []
 ): Promise<GenerateQuestionsResult | null> {
   console.log(
-    "[QB-AI] Generation started",
+    "[QuestionBank] Generation started",
     {
       subjectId,
+      staffId,
       unitId:
         input.topicSource.unitId,
-      marks: input.marks,
-      bloomLevel:
-        input.bloomLevel,
-      difficulty:
-        input.difficulty,
-      questionCount:
-        input.questionCount,
+      topicId:
+        input.topicSource.topicId,
+      queryText:
+        input.topicSource.queryText,
       sourceMode:
         input.sourceMode,
+      marks:
+        input.marks,
+      difficulty:
+        input.difficulty,
+      bloomLevel:
+        input.bloomLevel,
+      questionCount:
+        input.questionCount,
       questionType:
         input.questionType,
     }
@@ -1314,7 +1305,7 @@ export async function generateQuestionBankQuestions(
       );
   } catch (error) {
     console.error(
-      "[QB-AI] RAG retrieval failed:",
+      "[QuestionBank] RAG retrieval failed:",
       error
     );
 
@@ -1322,31 +1313,44 @@ export async function generateQuestionBankQuestions(
   }
 
   console.log(
-    "[QB-AI] Retrieved chunks:",
-    chunks.length
+    "[QuestionBank] RAG result:",
+    {
+      chunkCount:
+        chunks.length,
+      unitId:
+        input.topicSource.unitId,
+      sourceMode:
+        input.sourceMode,
+    }
   );
 
   if (chunks.length === 0) {
-    console.warn(
-      "[QB-AI] No academic chunks found",
-      {
-        subjectId,
-        unitId:
-          input.topicSource.unitId,
-        sourceMode:
-          input.sourceMode,
-        query:
-          input.topicSource.queryText,
-      }
+    console.error(
+      "[QuestionBank] No RAG chunks found."
     );
 
     return null;
   }
 
+  /* ---------------------------------------------------------------------- */
+  /* Context                                                                */
+  /* ---------------------------------------------------------------------- */
+
   const contextBlock =
     buildContextBlock(
       chunks
     );
+
+  if (
+    !contextBlock ||
+    contextBlock.trim().length === 0
+  ) {
+    console.error(
+      "[QuestionBank] Context block is empty."
+    );
+
+    return null;
+  }
 
   const citations =
     chunksToCitations(
@@ -1357,19 +1361,19 @@ export async function generateQuestionBankQuestions(
   /* Candidate count                                                        */
   /* ---------------------------------------------------------------------- */
 
-  /*
-   * Generate extra candidates so duplicate filtering
-   * does not immediately exhaust the requested count.
-   */
-
   const candidateQuestionCount =
     Math.min(
-      16,
+      12,
       Math.max(
-        input.questionCount + 5,
+        input.questionCount + 3,
         input.questionCount * 2
       )
     );
+
+  console.log(
+    "[QuestionBank] Candidate count:",
+    candidateQuestionCount
+  );
 
   /* ---------------------------------------------------------------------- */
   /* Prompt                                                                 */
@@ -1387,6 +1391,10 @@ export async function generateQuestionBankQuestions(
       input.questionType ?? null
     );
 
+  /* ---------------------------------------------------------------------- */
+  /* AI generation                                                          */
+  /* ---------------------------------------------------------------------- */
+
   let raw: string;
 
   try {
@@ -1394,26 +1402,26 @@ export async function generateQuestionBankQuestions(
       await generateAiText(
         prompt
       );
-
-    console.log(
-      "[QB-AI] AI response received",
-      {
-        length:
-          raw?.length ?? 0,
-      }
-    );
   } catch (error) {
     console.error(
-      "[QB-AI] generateAiText failed:",
+      "[QuestionBank] AI generation failed:",
       error
     );
 
     return null;
   }
 
-  if (!raw || raw.trim().length === 0) {
-    console.warn(
-      "[QB-AI] Empty AI response"
+  console.log(
+    "[QuestionBank] AI raw response length:",
+    raw?.length ?? 0
+  );
+
+  if (
+    !raw ||
+    raw.trim().length === 0
+  ) {
+    console.error(
+      "[QuestionBank] AI returned empty response."
     );
 
     return null;
@@ -1423,8 +1431,8 @@ export async function generateQuestionBankQuestions(
     raw.trim() ===
     INSUFFICIENT_MATERIAL_MESSAGE
   ) {
-    console.warn(
-      "[QB-AI] AI reported insufficient material"
+    console.error(
+      "[QuestionBank] AI reported insufficient material."
     );
 
     return null;
@@ -1440,15 +1448,15 @@ export async function generateQuestionBankQuestions(
     );
 
   console.log(
-    "[QB-AI] Parsed questions:",
+    "[QuestionBank] Parsed questions:",
     parsedQuestions.length
   );
 
   if (
     parsedQuestions.length === 0
   ) {
-    console.warn(
-      "[QB-AI] Could not parse questions",
+    console.error(
+      "[QuestionBank] Could not parse AI response.",
       raw.slice(0, 1000)
     );
 
@@ -1456,131 +1464,45 @@ export async function generateQuestionBankQuestions(
   }
 
   /* ---------------------------------------------------------------------- */
-  /* Defensive validation                                                   */
+  /* Defensive filtering                                                    */
   /* ---------------------------------------------------------------------- */
 
   const questionTexts =
     parsedQuestions
       .map(
-        (text) =>
+        (text: string) =>
           text
-            .replace(/\s+/g, " ")
+            .replace(
+              /\s+/g,
+              " "
+            )
             .trim()
       )
       .filter(
-        (text) => {
-          if (
-            text.length === 0
-          ) {
-            return false;
-          }
-
-          if (
-            containsQuestionSourceLeak(
-              text
-            )
-          ) {
-            console.warn(
-              "[QB-AI] Rejected source leak:",
-              text
-            );
-
-            return false;
-          }
-
-          /*
-           * IMPORTANT:
-           * We keep Bloom validation, but it is no longer
-           * the only reason the entire generation can silently
-           * disappear. Log every rejection.
-           */
-
-          if (
-            !questionUsesExpectedBloomVerb(
-              text,
-              input.bloomLevel
-            )
-          ) {
-            console.warn(
-              "[QB-AI] Rejected Bloom mismatch:",
-              {
-                bloom:
-                  input.bloomLevel,
-                question:
-                  text,
-              }
-            );
-
-            return false;
-          }
-
-          return true;
-        }
+        (text: string) =>
+          text.length > 0 &&
+          !containsQuestionSourceLeak(
+            text
+          )
       );
 
   console.log(
-    "[QB-AI] Valid questions after filtering:",
+    "[QuestionBank] Questions after source-leak filter:",
     questionTexts.length
   );
 
-  /*
-   * Safety fallback:
-   *
-   * If the AI generated valid academic questions but
-   * the strict leading-verb check rejected all of them,
-   * do NOT destroy the entire generation.
-   *
-   * We re-run only the source/privacy validation.
-   */
-
-  let usableQuestionTexts =
-    questionTexts;
-
   if (
-    usableQuestionTexts.length === 0
+    questionTexts.length === 0
   ) {
-    const relaxedQuestions =
-      parsedQuestions
-        .map(
-          (text) =>
-            text
-              .replace(/\s+/g, " ")
-              .trim()
-        )
-        .filter(
-          (text) =>
-            text.length > 0 &&
-            !containsQuestionSourceLeak(
-              text
-            )
-        );
-
-    console.warn(
-      "[QB-AI] Bloom validation rejected all candidates. Using relaxed academic validation.",
-      {
-        original:
-          parsedQuestions.length,
-        relaxed:
-          relaxedQuestions.length,
-      }
-    );
-
-    usableQuestionTexts =
-      relaxedQuestions;
-  }
-
-  if (
-    usableQuestionTexts.length === 0
-  ) {
-    console.warn(
-      "[QB-AI] No usable questions after validation"
+    console.error(
+      "[QuestionBank] All generated questions were rejected."
     );
 
     return null;
   }
 
   /* ---------------------------------------------------------------------- */
-  /* Existing duplicate lookup                                              */
+  /* Existing question deduplication                                        */
   /* ---------------------------------------------------------------------- */
 
   const existingNormalised =
@@ -1590,9 +1512,10 @@ export async function generateQuestionBankQuestions(
     );
 
   const sessionNormalised =
-    new Set(
+    new Set<string>(
       excludeTexts.map(
-        normalizeQuestionText
+        (text: string) =>
+          normalizeQuestionText(text)
       )
     );
 
@@ -1601,30 +1524,29 @@ export async function generateQuestionBankQuestions(
       excludeTexts
     );
 
-  const created: QuestionBankRow[] =
-    [];
+  const created:
+    QuestionBankRow[] = [];
 
-  let skippedDuplicates = 0;
+  let skippedDuplicates =
+    0;
 
   /* ---------------------------------------------------------------------- */
-  /* Persist questions                                                       */
+  /* Persistence                                                             */
   /* ---------------------------------------------------------------------- */
 
   for (
-    const text of usableQuestionTexts
+    const text of questionTexts
   ) {
-    if (
-      created.length >=
-      input.questionCount
-    ) {
-      break;
-    }
-
     if (
       containsQuestionSourceLeak(
         text
       )
     ) {
+      console.warn(
+        "[QuestionBank] Skipping source-leaking question:",
+        text
+      );
+
       continue;
     }
 
@@ -1643,7 +1565,19 @@ export async function generateQuestionBankQuestions(
       ) ||
       sessionNormalised.has(
         normalised
-      ) ||
+      )
+    ) {
+      skippedDuplicates += 1;
+
+      console.warn(
+        "[QuestionBank] Duplicate question skipped:",
+        text
+      );
+
+      continue;
+    }
+
+    if (
       isNearDuplicateGeneratedQuestion(
         text,
         sessionReferenceTexts
@@ -1651,8 +1585,8 @@ export async function generateQuestionBankQuestions(
     ) {
       skippedDuplicates += 1;
 
-      console.log(
-        "[QB-AI] Duplicate rejected:",
+      console.warn(
+        "[QuestionBank] Near duplicate question skipped:",
         text
       );
 
@@ -1672,112 +1606,111 @@ export async function generateQuestionBankQuestions(
     );
 
     /*
-     * IMPORTANT FIX:
+     * IMPORTANT:
      *
-     * Previously this was always:
+     * QuestionType and QuestionBankQuestionType
+     * are currently different TypeScript types.
      *
-     * questionType: "descriptive"
+     * The database question_bank column expects
+     * QuestionBankQuestionType.
      *
-     * Now the selected question type is preserved.
+     * Cast here so the existing question-bank
+     * CRUD contract remains unchanged.
      */
+    const questionType =
+      (
+        input.questionType ??
+        "descriptive"
+      ) as QuestionBankQuestionType;
 
-    const resolvedQuestionType =
-      (input.questionType ??
-        "descriptive") as QuestionBankQuestionType;
+    try {
+      const row =
+        await createQuestionBankItem({
+          subjectId,
 
-    const row =
-      await createQuestionBankItem({
-        subjectId,
+          unitId:
+            input.topicSource.unitId,
 
-        unitId:
-          input.topicSource.unitId,
+          topicId:
+            input.topicSource.topicId,
 
-        topicId:
-          input.topicSource.topicId,
+          questionText:
+            text,
 
-        questionText:
-          text,
+          marks:
+            input.marks,
 
-        marks:
-          input.marks,
+          difficulty:
+            input.difficulty,
 
-        difficulty:
-          input.difficulty,
+          bloomLevel:
+            input.bloomLevel,
 
-        bloomLevel:
-          input.bloomLevel,
+          courseOutcomeId:
+            input.courseOutcomeId,
 
-        courseOutcomeId:
-          input.courseOutcomeId,
+          questionType,
 
-        questionType:
-          resolvedQuestionType,
+          source:
+            "ai_generated",
 
-        source:
-          "ai_generated",
+          sourceDocumentId:
+            null,
 
-        sourceDocumentId:
-          null,
+          createdBy:
+            staffId,
 
-        createdBy:
-          staffId,
+          isApproved:
+            false,
+        });
 
-        isApproved:
-          false,
-      });
+      created.push(row);
+    } catch (error) {
+      console.error(
+        "[QuestionBank] Failed to save generated question:",
+        error
+      );
 
-    created.push(
-      row
-    );
+      continue;
+    }
 
-    console.log(
-      "[QB-AI] Question created:",
-      {
-        id:
-          row.id,
-        marks:
-          row.marks,
-        unitId:
-          row.unit_id,
-        questionType:
-          row.question_type,
-      }
-    );
+    if (
+      created.length >=
+      input.questionCount
+    ) {
+      break;
+    }
   }
 
   /* ---------------------------------------------------------------------- */
-  /* Nothing created                                                        */
+  /* Final result                                                            */
   /* ---------------------------------------------------------------------- */
+
+  console.log(
+    "[QuestionBank] Generation completed:",
+    {
+      requested:
+        input.questionCount,
+
+      created:
+        created.length,
+
+      skippedDuplicates,
+
+      citations:
+        citations.length,
+    }
+  );
 
   if (
     created.length === 0
   ) {
-    console.warn(
-      "[QB-AI] Generation produced zero new questions",
-      {
-        requested:
-          input.questionCount,
-        parsed:
-          parsedQuestions.length,
-        usable:
-          usableQuestionTexts.length,
-        skippedDuplicates,
-      }
+    console.error(
+      "[QuestionBank] No usable questions remained after validation."
     );
 
     return null;
   }
-
-  console.log(
-    "[QB-AI] Generation completed:",
-    {
-      requested:
-        input.questionCount,
-      created:
-        created.length,
-      skippedDuplicates,
-    }
-  );
 
   return {
     created,
@@ -1787,7 +1720,7 @@ export async function generateQuestionBankQuestions(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Existing question lookup                                                  */
+/* Existing question lookup                                                   */
 /* -------------------------------------------------------------------------- */
 
 async function getExistingNormalisedTexts(
@@ -1799,10 +1732,10 @@ async function getExistingNormalisedTexts(
       question_text: string;
     }>(
       `
-        SELECT question_text
-        FROM question_bank
-        WHERE subject_id = $1
-          AND marks = $2
+      SELECT question_text
+      FROM question_bank
+      WHERE subject_id = $1
+        AND marks = $2
       `,
       [
         subjectId,
@@ -1812,7 +1745,9 @@ async function getExistingNormalisedTexts(
 
   return new Set(
     result.rows.map(
-      (row) =>
+      (row: {
+        question_text: string;
+      }) =>
         normalizeQuestionText(
           row.question_text
         )
