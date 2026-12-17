@@ -9,9 +9,33 @@ import {
   RagCitation,
 } from "../types";
 
-import { generateAiText } from "./aiProvider.service";
+import {
+  generateBatchQuestionTexts,
+  questionBankHashColumnExists,
+  questionBankSubtopicColumnsExist,
+  questionTextHash,
+} from "./questionBankReuse.service";
 
-import { TopicSource } from "./academicContent.service";
+import {
+  CROSS_SET_SIMILARITY_THRESHOLD,
+  isQuestionAngle,
+  QuestionAngle,
+  tokenJaccardSimilarity,
+  variationPromptGuidance,
+} from "../utils/questionPaperSets";
+
+import {
+  getUnitById,
+  listTopicsByUnit,
+  TopicSource,
+} from "./academicContent.service";
+
+import {
+  generateTemplateQuestions,
+  stripDemoMarkers,
+  TemplateAnswerKey,
+  TemplateQuestion,
+} from "../utils/templateQuestionGenerator";
 
 import type {
   QuestionPaperSourceMode,
@@ -178,11 +202,39 @@ export interface CreateQuestionBankItemInput {
   sourceDocumentId: string | null;
   createdBy: string;
   isApproved: boolean;
+  /** Expanded subtopic + angle (migration 027; omitted pre-migration). */
+  subtopic?: string | null;
+  questionAngle?: QuestionAngle | string | null;
 }
 
 export async function createQuestionBankItem(
   input: CreateQuestionBankItemInput
 ): Promise<QuestionBankRow> {
+  // Migrations 026/027 add normalized_hash and subtopic/question_angle;
+  // probe once so pre-migration databases keep inserting unchanged
+  // (deploy-before-migration safe). Values are validated here because
+  // 027 deliberately has no CHECK constraint for historical rows.
+  const hasHashColumn =
+    await questionBankHashColumnExists();
+  const hasSubtopicColumns =
+    await questionBankSubtopicColumnsExist();
+  const subtopic = input.subtopic?.trim() || null;
+  const questionAngle = isQuestionAngle(input.questionAngle)
+    ? input.questionAngle
+    : null;
+  const extraColumns: string[] = [];
+  const extraValues: unknown[] = [];
+  if (hasHashColumn) {
+    extraColumns.push("normalized_hash");
+    extraValues.push(questionTextHash(input.questionText));
+  }
+  if (hasSubtopicColumns) {
+    extraColumns.push("subtopic", "question_angle");
+    extraValues.push(subtopic, questionAngle);
+  }
+  const placeholders = extraValues.map(
+    (_, index) => `$${14 + index}`
+  );
   const result =
     await pool.query<QuestionBankRow>(
       `
@@ -200,13 +252,13 @@ export async function createQuestionBankItem(
         source,
         source_document_id,
         created_by,
-        is_approved
+        is_approved${extraColumns.length ? `, ${extraColumns.join(", ")}` : ""}
       )
       VALUES
       (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13${placeholders.length ? `, ${placeholders.join(", ")}` : ""}
       )
-      RETURNING ${QB_COLUMNS}
+      RETURNING ${QB_COLUMNS}${hasSubtopicColumns ? ", subtopic, question_angle" : ""}
       `,
       [
         input.subjectId,
@@ -222,10 +274,17 @@ export async function createQuestionBankItem(
         input.sourceDocumentId,
         input.createdBy,
         input.isApproved,
+        ...extraValues,
       ]
     );
 
-  return result.rows[0];
+  // Pre-027 databases cannot store these yet; still return them so the
+  // paper validation report can show subtopic coverage for this run.
+  return {
+    ...result.rows[0],
+    subtopic: result.rows[0]?.subtopic ?? subtopic,
+    question_angle: result.rows[0]?.question_angle ?? questionAngle,
+  };
 }
 
 export async function getQuestionBankItemById(
@@ -625,10 +684,12 @@ export async function findApprovedBankQuestions(
 
   values.push(fetchLimit);
 
+  const hasSubtopicColumns =
+    await questionBankSubtopicColumnsExist();
   const result =
     await pool.query<QuestionBankRow>(
       `
-      SELECT ${QB_COLUMNS}
+      SELECT ${QB_COLUMNS}${hasSubtopicColumns ? ", subtopic, question_angle" : ""}
       FROM question_bank
       WHERE ${conditions.join(
         " AND "
@@ -705,6 +766,16 @@ export interface GenerateQuestionsInput {
   questionType?:
     | QuestionType
     | null;
+
+  /**
+   * Per-slot subtopic + angle assignments (few topics, many questions).
+   * Candidate i must target assignments[i] (cycling); accepted rows are
+   * stored in the bank with that subtopic/angle (migration 027).
+   */
+  variations?: Array<{
+    subtopic: string;
+    angle: QuestionAngle;
+  }>;
 }
 
 export interface GenerateQuestionsResult {
@@ -713,6 +784,15 @@ export interface GenerateQuestionsResult {
   skippedDuplicates: number;
 
   citations: RagCitation[];
+
+  /** "ai" when a provider answered; "template" for the syllabus-driven
+   *  fallback used when no AI key is configured / providers fail. */
+  generatedBy: "ai" | "template";
+
+  /** Marking-scheme answer-key points per created question (template
+   *  generation; empty for AI generation, whose keys are generated
+   *  on demand by the answer-key service). */
+  answerKeys: Array<{ questionText: string } & TemplateAnswerKey>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -868,7 +948,9 @@ function isNearDuplicateGeneratedQuestion(
         candidate,
         existing
       ) >=
-      AI_GENERATION_NEAR_DUPLICATE_THRESHOLD
+        AI_GENERATION_NEAR_DUPLICATE_THRESHOLD ||
+      tokenJaccardSimilarity(candidate, existing) >=
+        CROSS_SET_SIMILARITY_THRESHOLD
     ) {
       return true;
     }
@@ -1020,7 +1102,11 @@ function buildQuestionGenerationPrompt(
   excludeTexts: string[],
   questionType?:
     | QuestionType
-    | null
+    | null,
+  variations?: Array<{
+    subtopic: string;
+    angle: QuestionAngle;
+  }>
 ): string {
   const difficultyLabel: Record<
     QuestionDifficulty,
@@ -1138,6 +1224,8 @@ TOPIC -> SUB-TOPIC EXPANSION RULES:
 - Do NOT move to another Unit or another source type.
 
 ${questionTypeInstruction}
+
+${variations && variations.length > 0 ? variationPromptGuidance(variations) : ""}
 
 STRICT SOURCE PRIVACY RULES:
 
@@ -1281,11 +1369,68 @@ export async function generateQuestionBankQuestions(
     }
   );
 
+  const candidateQuestionCount = Math.min(
+    12,
+    Math.max(input.questionCount + 3, input.questionCount * 2)
+  );
+
+  /*
+   * Syllabus-driven template fallback: when no AI provider key is
+   * configured (or every provider fails, or no approved material is
+   * retrieved), real questions are still produced from the stored
+   * syllabus topics/subtopics with proper stems per marks/Bloom,
+   * subtopic+angle variation and no repeats against the bank or the
+   * excluded (earlier-set) texts. Returns [] only when there are no
+   * topics at all to ask about.
+   */
+  const templateMeta = new Map<string, TemplateQuestion>();
+  const buildTemplateCandidates = async (
+    reason: string
+  ): Promise<string[]> => {
+    const topics: string[] = [];
+    if (input.topicSource.unitId) {
+      const [unit, unitTopics] = await Promise.all([
+        getUnitById(input.topicSource.unitId).catch(() => null),
+        listTopicsByUnit(input.topicSource.unitId).catch(() => []),
+      ]);
+      for (const topic of unitTopics) topics.push(topic.topic_name);
+      if (unit?.unit_title) topics.push(unit.unit_title);
+      if (unit?.description) topics.push(unit.description);
+    }
+    if (input.topicSource.topicText) topics.push(input.topicSource.topicText);
+    topics.push(input.topicSource.label);
+
+    const existingTexts = await getExistingQuestionTexts(
+      subjectId,
+      input.marks
+    ).catch(() => [] as string[]);
+
+    const generated = generateTemplateQuestions({
+      topics,
+      marks: input.marks,
+      bloomLevel: input.bloomLevel,
+      count: candidateQuestionCount,
+      variations: input.variations,
+      excludeTexts: [...excludeTexts, ...existingTexts],
+      seedOffset: excludeTexts.length + existingTexts.length,
+    });
+    for (const question of generated) {
+      templateMeta.set(question.questionText, question);
+    }
+    console.log("[QuestionBank] Template fallback generation", {
+      reason,
+      candidates: generated.length,
+      topicsUsed: topics.length,
+    });
+    return generated.map((question) => question.questionText);
+  };
+
   /* ---------------------------------------------------------------------- */
   /* RAG retrieval                                                          */
   /* ---------------------------------------------------------------------- */
 
-  let chunks;
+  let chunks: Awaited<ReturnType<typeof retrieveRelevantChunks>>;
+  let templateTexts: string[] | null = null;
 
   try {
     chunks =
@@ -1305,11 +1450,11 @@ export async function generateQuestionBankQuestions(
       );
   } catch (error) {
     console.error(
-      "[QuestionBank] RAG retrieval failed:",
+      "[QuestionBank] RAG retrieval failed; using syllabus topics:",
       error
     );
-
-    return null;
+    chunks = [];
+    templateTexts = await buildTemplateCandidates("rag_retrieval_failed");
   }
 
   console.log(
@@ -1324,12 +1469,11 @@ export async function generateQuestionBankQuestions(
     }
   );
 
-  if (chunks.length === 0) {
-    console.error(
-      "[QuestionBank] No RAG chunks found."
+  if (chunks.length === 0 && templateTexts === null) {
+    console.log(
+      "[QuestionBank] No approved material retrieved; generating from syllabus topics."
     );
-
-    return null;
+    templateTexts = await buildTemplateCandidates("no_material_chunks");
   }
 
   /* ---------------------------------------------------------------------- */
@@ -1342,32 +1486,15 @@ export async function generateQuestionBankQuestions(
     );
 
   if (
-    !contextBlock ||
-    contextBlock.trim().length === 0
+    (!contextBlock || contextBlock.trim().length === 0) &&
+    templateTexts === null
   ) {
-    console.error(
-      "[QuestionBank] Context block is empty."
-    );
-
-    return null;
+    templateTexts = await buildTemplateCandidates("empty_context");
   }
 
   const citations =
     chunksToCitations(
       chunks
-    );
-
-  /* ---------------------------------------------------------------------- */
-  /* Candidate count                                                        */
-  /* ---------------------------------------------------------------------- */
-
-  const candidateQuestionCount =
-    Math.min(
-      12,
-      Math.max(
-        input.questionCount + 3,
-        input.questionCount * 2
-      )
     );
 
   console.log(
@@ -1379,8 +1506,9 @@ export async function generateQuestionBankQuestions(
   /* Prompt                                                                 */
   /* ---------------------------------------------------------------------- */
 
-  const prompt =
-    buildQuestionGenerationPrompt(
+  const prompt = templateTexts !== null
+    ? ""
+    : buildQuestionGenerationPrompt(
       input.topicSource.label,
       contextBlock,
       input.marks,
@@ -1388,78 +1516,75 @@ export async function generateQuestionBankQuestions(
       input.bloomLevel,
       candidateQuestionCount,
       excludeTexts,
-      input.questionType ?? null
+      input.questionType ?? null,
+      input.variations
     );
 
   /* ---------------------------------------------------------------------- */
   /* AI generation                                                          */
   /* ---------------------------------------------------------------------- */
 
-  let raw: string;
+  /*
+   * Free-quota batch layer: one AI call for many candidates, TTL cache
+   * keyed by subject/unit/CO/Bloom/difficulty/marks/type/source-mode
+   * (warm cache = zero provider calls), validate+repair JSON parsing,
+   * token-Jaccard dedupe vs already-used texts, timeout + retry on
+   * 429/5xx only. See questionBankReuse.service.
+   */
+  let parsedQuestions: string[] = templateTexts ?? [];
 
-  try {
-    raw =
-      await generateAiText(
-        prompt
-      );
+  if (templateTexts === null) try {
+    const batch =
+      await generateBatchQuestionTexts({
+        cacheCriteria: {
+          subjectId,
+          unitId: input.topicSource.unitId,
+          courseOutcomeId: input.courseOutcomeId,
+          bloomLevel: input.bloomLevel,
+          difficulty: input.difficulty,
+          marks: input.marks,
+          questionType: input.questionType ?? null,
+          pattern:
+            input.variations && input.variations.length > 0
+              ? `${input.sourceMode ?? "legacy"}|${input.variations
+                  .map((v) => `${v.subtopic}:${v.angle}`)
+                  .join(";")}`
+              : input.sourceMode ?? "legacy",
+        },
+        count: candidateQuestionCount,
+        excludeTexts,
+        buildPrompt: () => prompt,
+      });
+    parsedQuestions = batch.texts.filter(
+      (text) => text.trim() !== INSUFFICIENT_MATERIAL_MESSAGE
+    );
+    console.log(
+      "[QuestionBank] Batch generation",
+      {
+        fromCache: batch.fromCache,
+        aiCalls: batch.aiCalls,
+        candidates: parsedQuestions.length,
+        droppedDuplicates: batch.droppedDuplicates,
+      }
+    );
   } catch (error) {
+    // No AI key configured / every provider failed: fall back to
+    // syllabus-driven template questions instead of failing the paper.
     console.error(
-      "[QuestionBank] AI generation failed:",
+      "[QuestionBank] AI generation unavailable; using syllabus topics:",
       error
     );
-
-    return null;
+    parsedQuestions = await buildTemplateCandidates("ai_unavailable");
   }
 
-  console.log(
-    "[QuestionBank] AI raw response length:",
-    raw?.length ?? 0
-  );
-
-  if (
-    !raw ||
-    raw.trim().length === 0
-  ) {
-    console.error(
-      "[QuestionBank] AI returned empty response."
-    );
-
-    return null;
+  if (parsedQuestions.length === 0 && templateMeta.size === 0) {
+    parsedQuestions = await buildTemplateCandidates("ai_returned_empty");
   }
 
-  if (
-    raw.trim() ===
-    INSUFFICIENT_MATERIAL_MESSAGE
-  ) {
+  if (parsedQuestions.length === 0) {
     console.error(
-      "[QuestionBank] AI reported insufficient material."
+      "[QuestionBank] No topics available to generate questions from."
     );
-
-    return null;
-  }
-
-  /* ---------------------------------------------------------------------- */
-  /* Parse                                                                  */
-  /* ---------------------------------------------------------------------- */
-
-  const parsedQuestions =
-    parseGeneratedQuestions(
-      raw
-    );
-
-  console.log(
-    "[QuestionBank] Parsed questions:",
-    parsedQuestions.length
-  );
-
-  if (
-    parsedQuestions.length === 0
-  ) {
-    console.error(
-      "[QuestionBank] Could not parse AI response.",
-      raw.slice(0, 1000)
-    );
-
     return null;
   }
 
@@ -1471,12 +1596,9 @@ export async function generateQuestionBankQuestions(
     parsedQuestions
       .map(
         (text: string) =>
-          text
-            .replace(
-              /\s+/g,
-              " "
-            )
-            .trim()
+          stripDemoMarkers(
+            text.replace(/\s+/g, " ").trim()
+          )
       )
       .filter(
         (text: string) =>
@@ -1662,6 +1784,20 @@ export async function generateQuestionBankQuestions(
 
           isApproved:
             false,
+
+          subtopic:
+            templateMeta.get(text)?.subtopic ??
+            input.variations?.[
+              created.length %
+                Math.max(1, input.variations.length)
+            ]?.subtopic ?? null,
+
+          questionAngle:
+            templateMeta.get(text)?.angle ??
+            input.variations?.[
+              created.length %
+                Math.max(1, input.variations.length)
+            ]?.angle ?? null,
         });
 
       created.push(row);
@@ -1716,12 +1852,36 @@ export async function generateQuestionBankQuestions(
     created,
     skippedDuplicates,
     citations,
+    generatedBy: templateMeta.size > 0 ? "template" : "ai",
+    answerKeys: created
+      .map((row) => {
+        const meta = templateMeta.get(row.question_text);
+        return meta
+          ? { questionText: row.question_text, ...meta.answerKey }
+          : null;
+      })
+      .filter(
+        (entry): entry is { questionText: string } & TemplateAnswerKey =>
+          entry !== null
+      ),
   };
 }
 
 /* -------------------------------------------------------------------------- */
 /* Existing question lookup                                                   */
 /* -------------------------------------------------------------------------- */
+
+async function getExistingQuestionTexts(
+  subjectId: string,
+  marks: number
+): Promise<string[]> {
+  const result = await pool.query<{ question_text: string }>(
+    `SELECT question_text FROM question_bank
+      WHERE subject_id = $1 AND marks = $2`,
+    [subjectId, marks]
+  );
+  return result.rows.map((row) => row.question_text);
+}
 
 async function getExistingNormalisedTexts(
   subjectId: string,

@@ -26,6 +26,7 @@ import {
   updateQuizQuestion,
 } from "../services/quiz.service";
 import { sendPdfBuffer } from "../services/pdf.service";
+import { notifyStudentsForSubject } from "../services/notifications.service";
 import { generateQuizResultsExcel, sendExcelBuffer } from "../services/quizResultsExcel.service";
 import { generateQuizResultsReportPdf } from "../services/quizResultsPdf.service";
 import { getSubjectRawById } from "../services/subject.service";
@@ -602,7 +603,16 @@ export async function publishQuizHandler(req: Request, res: Response, next: Next
     }
 
     const quiz = await loadQuizWithAccess(req, quizId);
+    const wasPublished = quiz.status === "published";
     const published = await publishQuiz(quiz);
+    if (!wasPublished) {
+      await notifyStudentsForSubject(published.subject_id, {
+        type: "quiz_assigned",
+        title: `New quiz: ${published.title ?? "Quiz"}`,
+        body: "A new quiz has been assigned to your class.",
+        link: `/student/quizzes/${published.id}`,
+      });
+    }
     res.json({ success: true, quiz: published });
   } catch (error) {
     handleKnownError(error, res, next);

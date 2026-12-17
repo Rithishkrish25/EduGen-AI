@@ -10,6 +10,10 @@ import {
 import { getQuestionPaperFullDetail } from "./questionPaper.service";
 import { getSubjectWithRelationsById } from "./subject.service";
 import { NotFoundError } from "../utils/errors";
+import {
+  prepareQuestionsForExport,
+  stripDemoMarkers,
+} from "../utils/templateQuestionGenerator";
 
 function formatExamDate(
   value: string | Date | null | undefined
@@ -1150,7 +1154,17 @@ export async function generateQuestionPaperPdf(
     throw new NotFoundError("Question paper not found");
   }
 
-  const { paper, sections, questions } = detail;
+  // Every stored question must reach the download (orphan-section
+  // questions included) and no demo labelling may appear in it.
+  const paper = {
+    ...detail.paper,
+    exam_title: stripDemoMarkers(detail.paper.exam_title),
+    set_name: stripDemoMarkers(detail.paper.set_name),
+  };
+  const { sections, questions } = prepareQuestionsForExport(
+    detail.sections,
+    detail.questions
+  );
 
   const subject = await getSubjectWithRelationsById(
     paper.subject_id

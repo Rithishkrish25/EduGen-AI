@@ -4,20 +4,46 @@ import { findUserById } from "../services/auth.service";
 import { UserRole } from "../types";
 import { verifyAuthToken } from "../utils/jwt";
 
+/**
+ * Authenticated request user, extended with the security flags from
+ * migration 020/022. The base shape lives in types/index.ts (not owned
+ * by this worker), so the extra fields are attached via this interface.
+ * mustChangePassword is NOT enforced here — blocking every route would
+ * also block /auth/change-password and /auth/me; the frontend redirects
+ * to /change-password after login instead.
+ */
+export interface AuthenticatedUser {
+  id: string;
+  role: UserRole;
+  emailVerified: boolean;
+  mustChangePassword: boolean;
+}
+
+const MAX_TOKEN_LENGTH = 4096;
+
 export async function authenticate(
   req: Request,
   res: Response,
   next: NextFunction
 ) {
   try {
-    const token = req.cookies?.[env.cookieName];
+    const token: unknown = req.cookies?.[env.cookieName];
 
-    if (!token) {
+    if (
+      typeof token !== "string" ||
+      !token ||
+      token.length > MAX_TOKEN_LENGTH
+    ) {
       res.status(401).json({ success: false, message: "Authentication required" });
       return;
     }
 
     const payload = verifyAuthToken(token);
+    if (!payload || typeof payload.sub !== "string" || !payload.sub) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
     const user = await findUserById(payload.sub);
 
     if (!user || !user.is_active) {
@@ -25,7 +51,13 @@ export async function authenticate(
       return;
     }
 
-    req.user = { id: user.id, role: user.role };
+    const authenticatedUser: AuthenticatedUser = {
+      id: user.id,
+      role: user.role,
+      emailVerified: user.email_verified,
+      mustChangePassword: user.must_change_password,
+    };
+    req.user = authenticatedUser;
     next();
   } catch {
     res.status(401).json({ success: false, message: "Authentication required" });

@@ -78,6 +78,7 @@ import {
   listStaffOnlineClassesHandler,
   updateOnlineClassHandler,
 } from "../controllers/onlineClass.controller";
+import { getGenerationStatusHandler } from "../controllers/aiUsageAdmin.controller";
 import { authenticate, requireRole } from "../middleware/auth.middleware";
 
 const router = Router();
@@ -121,6 +122,7 @@ router.delete("/question-bank/:questionId", deleteQuestionBankHandler);
 
 router.post("/question-papers/validate-blueprint", validateQuestionPaperBlueprintHandler);
 router.post("/question-papers/generate", generateQuestionPapersHandler);
+router.get("/question-papers/generation-status/:jobId", getGenerationStatusHandler);
 router.get("/question-papers", listQuestionPapersHandler);
 router.get("/question-papers/:paperId", getQuestionPaperHandler);
 router.put("/question-papers/:paperId", updateQuestionPaperHandler);

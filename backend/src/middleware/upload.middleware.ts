@@ -1,6 +1,7 @@
 import multer, { FileFilterCallback, MulterError } from "multer";
 import { Request, Response } from "express";
 import { env } from "../config/env";
+import { persistUploadedFile, StoredFile } from "../services/storage.service";
 import { PayloadTooLargeError, UnsupportedMediaTypeError } from "../utils/errors";
 import { ensureUploadDir, generateStoredFileName, getUploadDir } from "../utils/storage";
 
@@ -17,6 +18,14 @@ function getExtension(fileName: string): string {
   return index === -1 ? "" : fileName.slice(index).toLowerCase();
 }
 
+/**
+ * Uploads always land on local disk first (UPLOAD_DIR; /tmp on
+ * Vercel) so the existing document processing pipeline, which reads
+ * a local path, keeps working unchanged. When BLOB_READ_WRITE_TOKEN
+ * is configured the file is then mirrored to private Vercel Blob
+ * storage for durability and the result is attached as
+ * `req.file.storedFile` for the document controller to persist.
+ */
 const storage = multer.diskStorage({
   destination: (_req, _file, callback) => {
     ensureUploadDir();
@@ -54,24 +63,48 @@ const documentUpload = multer({
   },
 });
 
+export type UploadedDocumentFile = Express.Multer.File & {
+  storedFile?: StoredFile;
+};
+
 export function runDocumentUpload(req: Request, res: Response): Promise<void> {
   return new Promise((resolve, reject) => {
-    documentUpload.single("file")(req, res, (error: unknown) => {
-      if (!error) {
-        resolve();
+    documentUpload.single("file")(req, res, async (error: unknown) => {
+      if (error) {
+        if (error instanceof MulterError && error.code === "LIMIT_FILE_SIZE") {
+          reject(
+            new PayloadTooLargeError(
+              `File exceeds the maximum allowed size of ${env.maxFileSizeMb}MB`
+            )
+          );
+          return;
+        }
+        reject(error);
         return;
       }
 
-      if (error instanceof MulterError && error.code === "LIMIT_FILE_SIZE") {
-        reject(
-          new PayloadTooLargeError(
-            `File exceeds the maximum allowed size of ${env.maxFileSizeMb}MB`
-          )
-        );
-        return;
+      const file = req.file as UploadedDocumentFile | undefined;
+      if (file?.path && file.filename) {
+        try {
+          file.storedFile = await persistUploadedFile(
+            file.path,
+            file.filename,
+            file.mimetype
+          );
+        } catch (persistError) {
+          // Durable storage failed but the local copy exists and the
+          // request can still be processed. Log honestly (no token /
+          // URL) instead of failing an otherwise valid upload.
+          console.error(
+            "Failed to persist upload to durable storage; keeping local copy:",
+            persistError instanceof Error
+              ? persistError.message
+              : "unknown error"
+          );
+        }
       }
 
-      reject(error);
+      resolve();
     });
   });
 }

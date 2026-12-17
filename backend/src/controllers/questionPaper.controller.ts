@@ -1,8 +1,13 @@
 import { NextFunction, Request, Response } from "express";
 import { ensureStaffOrAdminSubjectAccess } from "../services/academicContent.service";
 import { checkAiUsageLimit, withAiUsageTracking } from "../services/aiUsage.service";
+import {
+  GenerationBusyError,
+  runQueuedGeneration,
+} from "../services/generationQueue.service";
 import { listAnswerKeysForPaper } from "../services/answerKey.service";
 import { recordAudit } from "../services/audit.service";
+import { notifyUser } from "../services/notifications.service";
 import {
   GeneratePaperInput,
   generateQuestionPapers,
@@ -825,6 +830,60 @@ function validateGeneratePaperInput(
   const input =
     body as Record<string, unknown>;
 
+  // Backward-compatible alias fields (newer create-page payloads):
+  // maxMarks / totalMarks, departmentId / department_id,
+  // department_name / department, coSelection, coDistribution.
+  // Canonical fields always win when both are present.
+  if (input.maximumMarks === undefined) {
+    input.maximumMarks =
+      input.maxMarks ?? input.totalMarks;
+  }
+  const departmentId =
+    isNonEmptyString(input.departmentId)
+      ? input.departmentId
+      : isNonEmptyString(input.department_id)
+        ? input.department_id
+        : null;
+  if (!isNonEmptyString(input.departmentName)) {
+    input.departmentName =
+      isNonEmptyString(input.department_name)
+        ? input.department_name
+        : isNonEmptyString(input.department)
+          ? input.department
+          : "";
+  }
+  const coSelection: string[] = [];
+  if (Array.isArray(input.coSelection)) {
+    for (const entry of input.coSelection) {
+      if (isNonEmptyString(entry)) {
+        coSelection.push(entry);
+      } else if (
+        typeof entry === "object" &&
+        entry !== null
+      ) {
+        const record =
+          entry as Record<string, unknown>;
+        const ref =
+          record.id ??
+          record.coId ??
+          record.code ??
+          record.coCode;
+        if (isNonEmptyString(ref)) {
+          coSelection.push(ref);
+        }
+      }
+    }
+  }
+  const coDistribution =
+    typeof input.coDistribution === "object" &&
+    input.coDistribution !== null &&
+    !Array.isArray(input.coDistribution)
+      ? (input.coDistribution as Record<
+          string,
+          unknown
+        >)
+      : null;
+
   if (!isUuid(input.subjectId)) {
     return "A valid subject id is required";
   }
@@ -848,7 +907,8 @@ function validateGeneratePaperInput(
   if (
     !isNonEmptyString(
       input.departmentName
-    )
+    ) &&
+    !departmentId
   ) {
     return "Department name is required";
   }
@@ -1157,7 +1217,7 @@ function validateGeneratePaperInput(
   ) {
     if (
       !input.courseOutcomeIds.every(
-        (id) => isUuid(id)
+        (id) => isNonEmptyString(id)
       )
     ) {
       return "Course outcome ids must be valid";
@@ -1170,6 +1230,17 @@ function validateGeneratePaperInput(
   let courseOutcomeDistribution:
     | Record<string, number>
     | null = null;
+
+  if (
+    (input.courseOutcomeDistribution ===
+      undefined ||
+      input.courseOutcomeDistribution ===
+        null) &&
+    coDistribution
+  ) {
+    input.courseOutcomeDistribution =
+      coDistribution;
+  }
 
   if (
     input.courseOutcomeDistribution !==
@@ -1197,7 +1268,7 @@ function validateGeneratePaperInput(
       >
     )) {
       if (
-        !isUuid(coId) ||
+        !isNonEmptyString(coId) ||
         typeof value !==
           "number"
       ) {
@@ -1324,7 +1395,18 @@ function validateGeneratePaperInput(
       input.examType,
 
     departmentName:
-      input.departmentName,
+      isNonEmptyString(
+        input.departmentName
+      )
+        ? input.departmentName
+        : "",
+
+    departmentId,
+
+    coSelection,
+
+    coDistribution:
+      courseOutcomeDistribution,
 
     facultyDisplayName:
       input.facultyDisplayName,
@@ -1549,8 +1631,18 @@ export async function generateQuestionPapersHandler(
       return;
     }
 
-    const summaries =
-      await withAiUsageTracking(
+    /*
+     * Fair-use queue (free quota): caps concurrent generation jobs and
+     * per-user hourly/daily generations; over-cap requests get a clear
+     * 429 with retryAfterMinutes instead of a provider rate-limit error.
+     */
+    let queued;
+    try {
+      queued = await runQueuedGeneration(
+        req.user!.id,
+        `question-paper:${validated.examTitle}`,
+        () =>
+          withAiUsageTracking(
         {
           userId:
             req.user!.id,
@@ -1575,19 +1667,33 @@ export async function generateQuestionPapersHandler(
             validated
           ),
 
-        {
-          getOutputCharacterCount:
-            (result) =>
-              result.reduce(
-                (sum, summary) =>
-                  sum +
-                  summary.paper.validation_report.warnings.join(
-                    ""
-                  ).length,
-                0
-              ),
-        }
+          {
+            getOutputCharacterCount:
+              (result) =>
+                result.reduce(
+                  (sum, summary) =>
+                    sum +
+                    summary.paper.validation_report.warnings.join(
+                      ""
+                    ).length,
+                  0
+                ),
+          }
+          )
       );
+    } catch (error) {
+      if (error instanceof GenerationBusyError) {
+        res.status(429).json({
+          success: false,
+          message: error.message,
+          retryAfterMinutes: error.retryAfterMinutes,
+          queuePosition: error.queuePosition,
+        });
+        return;
+      }
+      throw error;
+    }
+    const summaries = queued.result;
 
     res.status(201).json({
       success: true,
@@ -1597,6 +1703,15 @@ export async function generateQuestionPapersHandler(
           (summary) =>
             summary.paper
         ),
+
+      generation: {
+        jobId: queued.job.id,
+        status: queued.job.status,
+        bankReused: queued.job.stats.bankReused,
+        aiGenerated: queued.job.stats.aiGenerated,
+        aiCalls: queued.job.stats.aiCalls,
+        cacheHits: queued.job.stats.cacheHits,
+      },
     });
   } catch (error) {
     handleKnownError(
@@ -2184,6 +2299,13 @@ export async function approveQuestionPaperHandler(
 
       summary:
         `Approved question paper "${detail.paper.exam_title}" (${detail.paper.set_name})`,
+    });
+
+    await notifyUser(detail.paper.staff_id, {
+      type: "question_paper_approved",
+      title: "Question paper approved",
+      body: detail.paper.exam_title,
+      link: `/staff/question-papers/${paperId}`,
     });
 
     res.json({

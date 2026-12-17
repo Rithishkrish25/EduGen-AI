@@ -12,6 +12,7 @@ import {
 import { QuestionType } from "../types/questionType.constants";
 import {
   listCourseOutcomesBySubject,
+  listTopicsByUnit,
   listUnitsBySubject,
   resolveTopicSource,
 } from "./academicContent.service";
@@ -35,14 +36,42 @@ import {
   createQuestionPaperTemplate,
   createQuestionPaperTemplateSection,
   listQuestionsForPaper,
+  listSiblingPaperQuestions,
   replaceQuestionPaperQuestionContent,
 } from "./questionPaper.service";
 import { INSUFFICIENT_MATERIAL_MESSAGE } from "./rag.service";
 import { getSubjectRawById } from "./subject.service";
+import { getDepartmentById } from "./department.service";
 import {
   UnprocessableEntityError,
   ValidationError,
 } from "../utils/errors";
+import {
+  findReusableBankQuestions,
+  noteReuseOutcome,
+} from "./questionBankReuse.service";
+import { seededShuffle } from "../utils/freeQuotaGeneration";
+import {
+  assignSubtopicAngles,
+  buildSubtopicCoverage,
+  computeCrossSetOverlap,
+  expandUnitSubtopics,
+  ExpandedSubtopic,
+  inferQuestionAngle,
+  insufficientUniqueQuestionsMessage,
+  CROSS_SET_SIMILARITY_THRESHOLD,
+  isQuestionAngle,
+  QuestionAngle,
+  tokenJaccardSimilarity,
+} from "../utils/questionPaperSets";
+import {
+  balanceSectionsToMaximumMarks,
+  effectiveAnswerCount,
+  effectiveSectionMarks,
+  marksMismatchError,
+  scaleWeightsToMaximumMarks,
+  totalEffectiveMarks,
+} from "../utils/questionPaperMarks";
 
 /* -------------------------------------------------------------------------- */
 /* Input Types                                                                */
@@ -171,6 +200,14 @@ export interface GeneratePaperInput {
   examTitle: string;
   examType: string;
   departmentName: string;
+  /** Optional department id (alias fields departmentId / department_id). */
+  departmentId?: string | null;
+  /** Alias for courseOutcomeDistribution; keys may be CO ids or codes (CO1). */
+  coDistribution?: Record<string, number> | null;
+  /** Alias for courseOutcomeIds; entries may be CO ids or codes (CO1). */
+  coSelection?: string[];
+  /** Set when sections were auto-balanced to maximumMarks (see below). */
+  marksAutoBalanceWarning?: string | null;
   facultyDisplayName?: string | null;
 
   /*
@@ -294,11 +331,91 @@ export function computeUnitTargetMarks(
 function effectiveCourseOutcomeIds(
   input: GeneratePaperInput
 ): string[] {
-  return input.courseOutcomeDistribution
-    ? Object.keys(
-        input.courseOutcomeDistribution
-      )
-    : input.courseOutcomeIds;
+  const distribution =
+    input.courseOutcomeDistribution ??
+    input.coDistribution;
+  if (distribution) {
+    return Object.keys(distribution);
+  }
+  return [
+    ...new Set([
+      ...input.courseOutcomeIds,
+      ...(input.coSelection ?? []),
+    ]),
+  ];
+}
+
+function isLockedPreset(
+  input: GeneratePaperInput
+): boolean {
+  return input.preset !== null;
+}
+
+/**
+ * Auto-balance a generic (non-preset) paper so the generated EFFECTIVE
+ * total equals the selected maximumMarks exactly. This is the fix for
+ * "100 marks selected, 50 generated": a pattern totalling 50 effective
+ * marks (or an answer-any pattern whose printed total is 100 but whose
+ * effective total is 50) is balanced up to the selected maximum instead
+ * of silently generating a short paper. Locked regulation presets and
+ * explicit unit question patterns are never altered here; mismatches
+ * there remain validation errors (see validatePaperBlueprint).
+ */
+export function normalizeMarksAllocation(
+  input: GeneratePaperInput
+): void {
+  if (isLockedPreset(input)) {
+    return;
+  }
+  if (
+    input.unitBlueprint.some(
+      (entry) =>
+        entry.questionPattern.length > 0
+    )
+  ) {
+    return;
+  }
+
+  const before = totalEffectiveMarks(
+    input.sections
+  );
+  if (before !== input.maximumMarks) {
+    input.sections =
+      balanceSectionsToMaximumMarks(
+        input.maximumMarks,
+        input.sections
+      );
+    input.marksAutoBalanceWarning =
+      `Section pattern totalled ${before} effective marks for a ${input.maximumMarks}-mark paper; ` +
+      `sections were auto-balanced so the generated total equals ${input.maximumMarks} marks.`;
+  }
+
+  if (input.unitBlueprint.length > 0) {
+    const unitTotal =
+      input.unitBlueprint.reduce(
+        (sum, entry) =>
+          sum + computeUnitTargetMarks(entry),
+        0
+      );
+    if (unitTotal !== input.maximumMarks) {
+      const scaled =
+        scaleWeightsToMaximumMarks(
+          input.maximumMarks,
+          Object.fromEntries(
+            input.unitBlueprint.map(
+              (entry) => [
+                entry.unitId,
+                computeUnitTargetMarks(entry),
+              ]
+            )
+          )
+        );
+      input.unitBlueprint.forEach((entry) => {
+        entry.targetMarks =
+          scaled[entry.unitId] ?? 0;
+      });
+    }
+  }
 }
 
 function isRegulation2021InternalTest1(
@@ -1203,6 +1320,25 @@ export async function validatePaperBlueprint(
 ): Promise<string[]> {
   const errors: string[] = [];
 
+  // Backward-compatible alias fields: coSelection / coDistribution may
+  // carry CO ids or codes (CO1); codes are resolved to ids below once
+  // the subject's course outcomes are loaded.
+  if (
+    !input.courseOutcomeDistribution &&
+    input.coDistribution
+  ) {
+    input.courseOutcomeDistribution =
+      input.coDistribution;
+  }
+  if (input.coSelection?.length) {
+    input.courseOutcomeIds = [
+      ...new Set([
+        ...input.courseOutcomeIds,
+        ...input.coSelection,
+      ]),
+    ];
+  }
+
   if (input.sections.length === 0) {
     errors.push(
       "At least one section is required"
@@ -1211,22 +1347,35 @@ export async function validatePaperBlueprint(
     return errors;
   }
 
-  const sectionMarksTotal =
-    input.sections.reduce(
-      (sum, section) =>
-        sum +
-        section.questionCount *
-          section.marksPerQuestion,
-      0
-    );
+  // Compare Maximum Marks against the EFFECTIVE total (answer-any and
+  // either/or choice counted once), not the printed total. Counting
+  // printed marks is what let a 100-mark selection generate a paper
+  // worth only 50 effective marks.
+  const marksMismatch = marksMismatchError(
+    input.maximumMarks,
+    input.sections
+  );
 
-  if (
-    sectionMarksTotal !==
-    input.maximumMarks
-  ) {
-    errors.push(
-      `Section marks total (${sectionMarksTotal}) does not match Maximum Marks (${input.maximumMarks}).`
-    );
+  if (marksMismatch) {
+    const autoBalanceable =
+      !isLockedPreset(input) &&
+      input.unitBlueprint.every(
+        (entry) =>
+          entry.questionPattern.length === 0
+      );
+    if (!autoBalanceable) {
+      errors.push(
+        input.unitBlueprint.some(
+          (entry) =>
+            entry.questionPattern.length > 0
+        )
+          ? `${marksMismatch} Auto-balance is disabled when an explicit unit question pattern is configured; adjust the sections or the unit pattern.`
+          : marksMismatch
+      );
+    }
+    // Auto-balanceable generic papers are balanced to maximumMarks in
+    // normalizeMarksAllocation() at generation time, with a warning on
+    // the generated paper's validation report.
   }
 
   for (const section of input.sections) {
@@ -1303,6 +1452,7 @@ export async function validatePaperBlueprint(
   const [
     subjectUnits,
     subjectOutcomes,
+    subject,
   ] = await Promise.all([
     listUnitsBySubject(
       input.subjectId
@@ -1310,7 +1460,64 @@ export async function validatePaperBlueprint(
     listCourseOutcomesBySubject(
       input.subjectId
     ),
+    getSubjectRawById(input.subjectId),
   ]);
+
+  // Department: respect an explicit departmentId, and fill a missing
+  // department name from the subject so departmentId-only payloads work.
+  if (
+    input.departmentId &&
+    subject &&
+    subject.department_id !==
+      input.departmentId
+  ) {
+    errors.push(
+      "Selected department does not match the subject's department."
+    );
+  }
+  if (!input.departmentName?.trim()) {
+    const departmentId =
+      input.departmentId ??
+      subject?.department_id;
+    if (departmentId) {
+      const department =
+        await getDepartmentById(
+          departmentId
+        );
+      if (department) {
+        input.departmentName =
+          department.name;
+      }
+    }
+  }
+
+  // Resolve CO codes (CO1) from coSelection / coDistribution /
+  // courseOutcomeIds to this subject's course outcome ids.
+  const coIdByCode = new Map(
+    subjectOutcomes.map((co) => [
+      co.co_code.trim().toUpperCase(),
+      co.id,
+    ])
+  );
+  const resolveCoRef = (ref: string): string =>
+    coIdByCode.get(ref.trim().toUpperCase()) ??
+    ref;
+  input.courseOutcomeIds = [
+    ...new Set(
+      input.courseOutcomeIds.map(resolveCoRef)
+    ),
+  ];
+  if (input.courseOutcomeDistribution) {
+    input.courseOutcomeDistribution =
+      Object.fromEntries(
+        Object.entries(
+          input.courseOutcomeDistribution
+        ).map(([ref, value]) => [
+          resolveCoRef(ref),
+          value,
+        ])
+      );
+  }
 
   const unitById = new Map(
     subjectUnits.map((unit) => [
@@ -1898,11 +2105,152 @@ interface Slot {
 
   /** Optional per-slot question type constraint. Null means no constraint. */
   questionType?: QuestionType | null;
+
+  /**
+   * Subtopic + angle assigned for this slot (few syllabus topics, many
+   * questions). Set by fillSlotsForSet before bank/AI filling; carried
+   * into the validation-report coverage matrix.
+   */
+  subtopic?: string | null;
+  angle?: QuestionAngle | null;
 }
 
 interface FilledSlot extends Slot {
   questionText: string;
   questionBankId: string | null;
+}
+
+/**
+ * Attach the cross-set disjointness proof + subtopic coverage matrix to
+ * every prepared set's validation report, BEFORE any paper is saved.
+ * Generation already shares usedBankIds/usedTexts across sets; this is
+ * the independent check: if overlap is somehow > 0 the whole run is
+ * blocked with a clear message instead of saving repeated sets.
+ * Incomplete generic sets keep their draft + an explicit warning that
+ * no repeat was substituted (preset generators throw earlier instead).
+ */
+function attachCrossSetReports(
+  preparedSets: Array<{
+    setName: string;
+    results: Array<FilledSlot | null>;
+    validationReport: ValidationReport;
+  }>
+): void {
+  const overlap = computeCrossSetOverlap(
+    preparedSets.map((prepared) => ({
+      setName: prepared.setName,
+      questions: prepared.results
+        .filter((result): result is FilledSlot => result !== null)
+        .map((result) => ({
+          questionBankId: result.questionBankId,
+          text: result.questionText,
+        })),
+    }))
+  );
+
+  if (!overlap.disjoint) {
+    throw new UnprocessableEntityError(
+      `${overlap.message} Generation was blocked and no question paper set was saved. Generate again so replacement questions can be created.`
+    );
+  }
+
+  for (const prepared of preparedSets) {
+    const filled = prepared.results.filter(
+      (result): result is FilledSlot => result !== null
+    );
+    prepared.validationReport.crossSetOverlap = overlap;
+    prepared.validationReport.subtopicCoverage = buildSubtopicCoverage(
+      filled.map((result) => ({
+        unitId: result.unitId,
+        subtopic: result.subtopic ?? null,
+        angle:
+          result.angle ?? inferQuestionAngle(result.questionText),
+        courseOutcomeId: result.courseOutcomeId,
+        bloomLevel: result.bloomLevel,
+      }))
+    );
+
+    const missingCount = prepared.results.length - filled.length;
+    if (missingCount > 0 && preparedSets.length > 1) {
+      prepared.validationReport.warnings.push(
+        insufficientUniqueQuestionsMessage({
+          setName: prepared.setName,
+          missingCount,
+        })
+      );
+    }
+  }
+}
+
+/**
+ * Expand each unit's syllabus topics into subtopics and assign a
+ * subtopic + angle to every slot. Few topics + many slots is the normal
+ * case: expansion (syllabus structure first, cached facet expansion
+ * otherwise) plus angle rotation spreads the questions, and the offset
+ * from earlier sets shifts Set B/C to different combinations.
+ */
+async function assignSlotSubtopics(
+  input: GeneratePaperInput,
+  slots: Slot[],
+  usedTexts: Set<string>,
+  subjectFallbackText: string
+): Promise<void> {
+  const unitIds = [
+    ...new Set(
+      slots
+        .map((slot) => slot.unitId)
+        .filter((unitId): unitId is string => Boolean(unitId))
+    ),
+  ];
+  const expansionsByUnit = new Map<string, ExpandedSubtopic[]>();
+
+  try {
+    const units = await listUnitsBySubject(input.subjectId);
+    const unitById = new Map(units.map((unit) => [unit.id, unit]));
+    await Promise.all(
+      unitIds.map(async (unitId) => {
+        const unit = unitById.get(unitId);
+        const topics = await listTopicsByUnit(unitId).catch(() => []);
+        const slotsInUnit = slots.filter(
+          (slot) => slot.unitId === unitId
+        ).length;
+        expansionsByUnit.set(
+          unitId,
+          expandUnitSubtopics({
+            unitId,
+            unitTitle: unit?.unit_title ?? subjectFallbackText,
+            unitDescription: unit?.description ?? null,
+            topics: topics.map((topic) => ({
+              id: topic.id,
+              name: topic.topic_name,
+              description: topic.description,
+            })),
+            targetCount: Math.max(
+              12,
+              slotsInUnit * Math.max(1, input.numberOfSets) + 6
+            ),
+          })
+        );
+      })
+    );
+  } catch {
+    // Subtopic assignment is an enhancement: if unit/topic lookup fails,
+    // assignSubtopicAngles falls back to facet expansion per slot and
+    // generation continues with the existing source rules.
+  }
+
+  const assignments = assignSubtopicAngles(slots, expansionsByUnit, {
+    offset: usedTexts.size,
+    fallbackUnitTitle: subjectFallbackText,
+  });
+  slots.forEach((slot, index) => {
+    const assignment = assignments[index];
+    slot.subtopic = assignment.subtopic;
+    slot.angle = assignment.angle;
+    if (!slot.topicId && assignment.topicId) {
+      slot.topicId = assignment.topicId;
+    }
+  });
 }
 
 const DEFAULT_BLOOM_LEVEL: BloomLevel =
@@ -2226,7 +2574,9 @@ function isNearDuplicateQuestion(
         candidateNormalized,
         existingNormalized
       ) >=
-      DUPLICATE_SIMILARITY_THRESHOLD
+        DUPLICATE_SIMILARITY_THRESHOLD ||
+      tokenJaccardSimilarity(candidateText, existingText) >=
+        CROSS_SET_SIMILARITY_THRESHOLD
     ) {
       return true;
     }
@@ -3863,6 +4213,20 @@ async function fillSlotsForSet(
 
   const warnings: string[] = [];
 
+  /*
+   * Free-quota bank reuse: seed differs per set because usedBankIds grows
+   * as earlier sets consume questions, so Set A/B/C draw differently from
+   * the same pool while staying disjoint (usedBankIds/usedTexts are
+   * shared across sets). Only slots the bank cannot fill reach the AI
+   * batch groups below.
+   */
+  const reuseSeedBase = `${input.subjectId}:${usedBankIds.size}`;
+  // Subtopic + angle per slot (offset by earlier sets' questions, so
+  // Set B/C target different combinations than Set A).
+  await assignSlotSubtopics(input, slots, usedTexts, subjectFallbackText);
+  let bankReusedCount = 0;
+  let aiGeneratedCount = 0;
+
   const pendingByGroup =
     new Map<string, number[]>();
 
@@ -3910,12 +4274,16 @@ async function fillSlotsForSet(
           slot,
           usedBankIds
         );
-    } else if (
-      selectedUnitSource === null &&
-      input.sourceMode === null
-    ) {
+    } else {
+      /*
+       * Bank-first reuse (free quota): approved + previously AI-generated
+       * questions matching unit/difficulty/marks/Bloom/CO are reused
+       * before any AI call; only the missing count is generated below.
+       * Explicit question_bank units stay strict above; AI_BANK_REUSE=off
+       * disables this and restores generate-everything behaviour.
+       */
       candidates =
-        await findApprovedBankQuestions(
+        await findReusableBankQuestions(
           input.subjectId,
           {
             unitId:
@@ -3941,9 +4309,37 @@ async function fillSlotsForSet(
         );
     }
 
+    /*
+     * Prefer bank rows already tagged with this slot's subtopic/angle
+     * (coverage), then least-used (rotation); seeded shuffle breaks ties
+     * so different sets pick different questions from the same pool.
+     * Rows saved before subtopic tagging simply score as unmatched.
+     */
+    const coverageScore = (candidate: QuestionBankRow): number => {
+      const subtopicMatch =
+        Boolean(candidate.subtopic) &&
+        candidate.subtopic === slot.subtopic;
+      const angleMatch =
+        Boolean(candidate.question_angle) &&
+        candidate.question_angle === slot.angle;
+      if (subtopicMatch && angleMatch) return 0;
+      if (subtopicMatch) return 1;
+      if (angleMatch) return 2;
+      return 3;
+    };
+    const orderedCandidates = seededShuffle(
+      candidates,
+      `${reuseSeedBase}:${index}`
+    ).sort(
+      (a, b) =>
+        coverageScore(a) - coverageScore(b) ||
+        a.usage_count - b.usage_count
+    );
+
     const match =
-      candidates.find(
+      orderedCandidates.find(
         (candidate) =>
+          !usedBankIds.has(candidate.id) &&
           !isNearDuplicateQuestion(
             candidate.question_text,
             usedTexts
@@ -3960,6 +4356,8 @@ async function fillSlotsForSet(
           match.question_text
         )
       );
+
+      bankReusedCount += 1;
 
       results[index] = {
         ...slot,
@@ -4000,6 +4398,16 @@ async function fillSlotsForSet(
 
         questionBankId:
           match.id,
+
+        subtopic:
+          match.subtopic ??
+          slot.subtopic ??
+          null,
+
+        angle:
+          isQuestionAngle(match.question_angle)
+            ? match.question_angle
+            : slot.angle ?? null,
       };
 
       continue;
@@ -4014,7 +4422,7 @@ async function fillSlotsForSet(
       "question_bank"
     ) {
       throw new UnprocessableEntityError(
-        `${unitQuestionSourceLabel(selectedUnitSource)} does not have enough unique ${slot.marks}-mark question(s) for the selected Unit. Generation stopped because that source was explicitly selected for this Unit.`
+        `${unitQuestionSourceLabel(selectedUnitSource)} does not have enough unique ${slot.marks}-mark question(s) for the selected Unit. Generation stopped because that source was explicitly selected for this Unit. ${insufficientUniqueQuestionsMessage({ missingCount: 1, sourceLabel: unitQuestionSourceLabel(selectedUnitSource) })}`
       );
     }
 
@@ -4140,6 +4548,17 @@ async function fillSlotsForSet(
 
           questionType:
             sampleSlot.questionType ?? null,
+
+          variations: indices.map((slotIndex) => ({
+            subtopic:
+              slots[slotIndex].subtopic ??
+              sampleSlot.subtopic ??
+              subjectFallbackText,
+            angle:
+              slots[slotIndex].angle ??
+              sampleSlot.angle ??
+              "define",
+          })),
         },
         [
           ...usedTexts,
@@ -4171,6 +4590,7 @@ async function fillSlotsForSet(
        * and their unfilled slots are retried by the preset repair loop.
        */
       if (
+        usedBankIds.has(row.id) ||
         isNearDuplicateQuestion(
           row.question_text,
           usedTexts
@@ -4222,9 +4642,20 @@ async function fillSlotsForSet(
 
         questionBankId:
           row.id,
+
+        subtopic:
+          row.subtopic ??
+          slots[slotIndex].subtopic ??
+          null,
+
+        angle:
+          isQuestionAngle(row.question_angle)
+            ? row.question_angle
+            : slots[slotIndex].angle ?? null,
       };
 
       acceptedIndex += 1;
+      aiGeneratedCount += 1;
     }
 
     if (
@@ -4235,6 +4666,8 @@ async function fillSlotsForSet(
       );
     }
   }
+
+  noteReuseOutcome(bankReusedCount, aiGeneratedCount);
 
   return {
     results,
@@ -4386,7 +4819,7 @@ async function fillRegulation2021SlotsWithRetries(
     throw new UnprocessableEntityError(
       `Regulation 2021 - Internal Test 1 generation stopped because required slot(s) could not be generated after ${maxRepairAttempts} repair attempts: ${labels.join(
         ", "
-      )}. Duplicate or insufficient questions were not accepted, and no incomplete question paper was saved.`
+      )}. Duplicate or insufficient questions were not accepted, and no incomplete question paper was saved. ${insufficientUniqueQuestionsMessage({ missingCount: labels.length, slotLabels: labels })}`
     );
   }
 
@@ -4510,7 +4943,7 @@ async function fillRegulation2025SlotsWithRetries(
         input
       )} generation stopped because required question slot(s) could not be generated: ${labels.join(
         ", "
-      )}. No incomplete question paper was saved.`
+      )}. No incomplete question paper was saved. ${insufficientUniqueQuestionsMessage({ missingCount: labels.length, slotLabels: labels })}`
     );
   }
 
@@ -4629,7 +5062,7 @@ async function fillRegulation2026SlotsWithRetries(
         input
       )} generation stopped because required question slot(s) could not be generated: ${labels.join(
         ", "
-      )}. No incomplete question paper was saved.`
+      )}. No incomplete question paper was saved. ${insufficientUniqueQuestionsMessage({ missingCount: labels.length, slotLabels: labels })}`
     );
   }
 
@@ -4660,31 +5093,33 @@ function buildValidationReport(
   const totalRequested =
     input.maximumMarks;
 
-  const totalAchieved =
-    filledSlots.reduce(
-      (sum, slot) =>
-        sum +
-        slot.marks,
-      0
-    );
-
+  // Effective totals: an "answer any N" section contributes only the
+  // N answerable questions, not every printed question. Summing all
+  // filled slots reported the printed total and hid short papers.
   const sectionTotals =
     input.sections.map(
       (
         section,
         index
       ) => {
-        const achieved =
+        const sectionMarks =
           filledSlots
             .filter(
               (slot) =>
                 slot.sectionIndex ===
                 index
             )
+            .map((slot) => slot.marks)
+            .sort((a, b) => b - a);
+
+        const achieved =
+          sectionMarks
+            .slice(
+              0,
+              effectiveAnswerCount(section)
+            )
             .reduce(
-              (sum, slot) =>
-                sum +
-                slot.marks,
+              (sum, marks) => sum + marks,
               0
             );
 
@@ -4693,12 +5128,18 @@ function buildValidationReport(
             section.sectionName,
 
           requested:
-            section.questionCount *
-            section.marksPerQuestion,
+            effectiveSectionMarks(section),
 
           achieved,
         };
       }
+    );
+
+  const totalAchieved =
+    sectionTotals.reduce(
+      (sum, section) =>
+        sum + section.achieved,
+      0
     );
 
   const unitAchievedMarks: Record<
@@ -4918,6 +5359,9 @@ function buildValidationReport(
 
   const allWarnings = [
     ...warnings,
+    ...(input.marksAutoBalanceWarning
+      ? [input.marksAutoBalanceWarning]
+      : []),
   ];
 
   const missingSlotCount =
@@ -5635,6 +6079,25 @@ function buildRegulation2021ValidationReport(
 /* Regulation 2021 - Required Unit Material Check                             */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Stored syllabus structure counts as generation material: when a
+ * syllabus has been uploaded (units + topics stored) — or topics were
+ * entered manually — question generation can proceed from those
+ * topics even without approved document chunks or an AI key.
+ */
+async function unitHasSyllabusTopics(unitId: string): Promise<boolean> {
+  const topics = await listTopicsByUnit(unitId).catch(() => []);
+  return topics.length > 0;
+}
+
+async function subjectHasSyllabusTopics(subjectId: string): Promise<boolean> {
+  const units = await listUnitsBySubject(subjectId).catch(() => []);
+  for (const unit of units) {
+    if (await unitHasSyllabusTopics(unit.id)) return true;
+  }
+  return false;
+}
+
 async function ensureRegulation2021RequiredUnitMaterials(
   subjectId: string,
   sourceMode: QuestionPaperSourceMode
@@ -5694,7 +6157,10 @@ async function ensureRegulation2021RequiredUnitMaterials(
         documentTypes
       );
 
-    if (chunks.length === 0) {
+    if (
+      chunks.length === 0 &&
+      !(await unitHasSyllabusTopics(unit.id))
+    ) {
       missingUnits.push(
         unitNumber
       );
@@ -5885,6 +6351,9 @@ async function generateRegulation2021InternalTest1Papers(
         ),
     });
   }
+
+  // Cross-set overlap (=0) + subtopic coverage, before saving.
+  attachCrossSetReports(preparedSets);
 
   const template =
     await createQuestionPaperTemplate(
@@ -6443,7 +6912,10 @@ async function ensureRegulation2021Iat2RequiredUnitMaterials(
       documentTypes
     );
 
-    if (chunks.length === 0) {
+    if (
+      chunks.length === 0 &&
+      !(await unitHasSyllabusTopics(unit.id))
+    ) {
       missingUnits.push(unitNumber);
     }
   }
@@ -6532,6 +7004,9 @@ async function generateRegulation2021Iat2Papers(
       unitDistribution: buildPresetUnitMarks(slots),
     });
   }
+
+  // Cross-set overlap (=0) + subtopic coverage, before saving.
+  attachCrossSetReports(preparedSets);
 
   const template = await createQuestionPaperTemplate({
     staffId,
@@ -6706,10 +7181,11 @@ async function generateRegulation2025Papers(
       );
 
     if (
-      materialChunks.length === 0
+      materialChunks.length === 0 &&
+      !(await subjectHasSyllabusTopics(input.subjectId))
     ) {
       throw new UnprocessableEntityError(
-        "Question paper generation stopped. Approved source material is not available for this subject."
+        "Question paper generation stopped. Approved source material is not available for this subject. Upload a syllabus (document type: Syllabus) or approved notes first."
       );
     }
   }
@@ -6779,6 +7255,9 @@ async function generateRegulation2025Papers(
       validationReport,
     });
   }
+
+  // Cross-set overlap (=0) + subtopic coverage, before saving.
+  attachCrossSetReports(preparedSets);
 
   const template =
     await createQuestionPaperTemplate(
@@ -7105,10 +7584,11 @@ async function generateRegulation2026Papers(
       );
 
     if (
-      materialChunks.length === 0
+      materialChunks.length === 0 &&
+      !(await subjectHasSyllabusTopics(input.subjectId))
     ) {
       throw new UnprocessableEntityError(
-        "Question paper generation stopped. Approved source material is not available for this subject."
+        "Question paper generation stopped. Approved source material is not available for this subject. Upload a syllabus (document type: Syllabus) or approved notes first."
       );
     }
   }
@@ -7179,6 +7659,9 @@ async function generateRegulation2026Papers(
       validationReport,
     });
   }
+
+  // Cross-set overlap (=0) + subtopic coverage, before saving.
+  attachCrossSetReports(preparedSets);
 
   const template =
     await createQuestionPaperTemplate(
@@ -7487,6 +7970,96 @@ async function generateGenericQuestionPapers(
     );
   }
 
+  const requestedUnitMarks: Record<
+    string,
+    number
+  > = {};
+
+  input.unitBlueprint.forEach(
+    (entry) => {
+      requestedUnitMarks[
+        entry.unitId
+      ] =
+        computeUnitTargetMarks(
+          entry
+        );
+    }
+  );
+
+  const effectiveSourceMode:
+    QuestionPaperSourceMode =
+    input.sourceMode ?? "notes";
+
+  const sourceScopedInput: GeneratePaperInput = {
+    ...input,
+    sourceMode:
+      effectiveSourceMode,
+  };
+
+  const usedBankIds =
+    new Set<string>();
+
+  const usedTexts =
+    new Set<string>();
+
+  const setNames =
+    buildSetNames(
+      input.numberOfSets
+    );
+
+  /*
+   * Prepare EVERY set first (shared usedBankIds/usedTexts keep sets
+   * strictly disjoint; bank shortfall goes to AI generation with
+   * subtopic/angle variations). Nothing is saved until all sets are
+   * prepared and cross-set overlap is verified as 0, so a later set
+   * that cannot be completed disjointly never leaves a partial Set A
+   * behind and never silently repeats a question.
+   */
+  const preparedSets: Array<{
+    setName: string;
+    slots: Slot[];
+    results: Array<FilledSlot | null>;
+    validationReport: ValidationReport;
+  }> = [];
+
+  for (
+    const setName of setNames
+  ) {
+    const slots =
+      await buildSlots(
+        sourceScopedInput
+      );
+
+    const {
+      results,
+      warnings,
+    } = await fillSlotsForSet(
+      staffId,
+      sourceScopedInput,
+      slots,
+      usedBankIds,
+      usedTexts,
+      subject.subject_name
+    );
+
+    const validationReport =
+      buildValidationReport(
+        input,
+        slots,
+        results,
+        warnings
+      );
+
+    preparedSets.push({
+      setName,
+      slots,
+      results,
+      validationReport,
+    });
+  }
+
+  attachCrossSetReports(preparedSets);
+
   const template =
     await createQuestionPaperTemplate(
       {
@@ -7555,73 +8128,11 @@ async function generateGenericQuestionPapers(
     );
   }
 
-  const requestedUnitMarks: Record<
-    string,
-    number
-  > = {};
-
-  input.unitBlueprint.forEach(
-    (entry) => {
-      requestedUnitMarks[
-        entry.unitId
-      ] =
-        computeUnitTargetMarks(
-          entry
-        );
-    }
-  );
-
-  const effectiveSourceMode:
-    QuestionPaperSourceMode =
-    input.sourceMode ?? "notes";
-
-  const sourceScopedInput: GeneratePaperInput = {
-    ...input,
-    sourceMode:
-      effectiveSourceMode,
-  };
-
-  const usedBankIds =
-    new Set<string>();
-
-  const usedTexts =
-    new Set<string>();
-
-  const setNames =
-    buildSetNames(
-      input.numberOfSets
-    );
-
   const summaries: GeneratedPaperSummary[] =
     [];
 
-  for (
-    const setName of setNames
-  ) {
-    const slots =
-      await buildSlots(
-        sourceScopedInput
-      );
-
-    const {
-      results,
-      warnings,
-    } = await fillSlotsForSet(
-      staffId,
-      sourceScopedInput,
-      slots,
-      usedBankIds,
-      usedTexts,
-      subject.subject_name
-    );
-
-    const validationReport =
-      buildValidationReport(
-        input,
-        slots,
-        results,
-        warnings
-      );
+  for (const prepared of preparedSets) {
+    const { setName, slots, results, validationReport } = prepared;
 
     const paper =
       await createQuestionPaper(
@@ -7834,6 +8345,10 @@ export async function generateQuestionPapers(
 ): Promise<
   GeneratedPaperSummary[]
 > {
+  // Balance generic papers to the selected maximumMarks first so the
+  // generated effective total equals it exactly (50/75/100/custom).
+  normalizeMarksAllocation(input);
+
   const blueprintErrors =
     await validatePaperBlueprint(
       input
@@ -7985,8 +8500,15 @@ export async function regenerateQuestionPaperQuestion(
       question.question_paper_id
     );
 
-  const excludeTexts =
-    paperQuestions
+  // Sibling sets (same template) are excluded too: regenerating one
+  // question must not break strict cross-set disjointness.
+  const siblingQuestions =
+    await listSiblingPaperQuestions(
+      question.question_paper_id
+    ).catch(() => []);
+
+  const excludeTexts = [
+    ...paperQuestions
       .filter(
         (row) =>
           row.id !==
@@ -7995,7 +8517,11 @@ export async function regenerateQuestionPaperQuestion(
       .map(
         (row) =>
           row.question_text
-      );
+      ),
+    ...siblingQuestions.map(
+      (row) => row.question_text
+    ),
+  ];
 
   const topicSource =
     question.unit_id
@@ -8127,21 +8653,39 @@ export async function replaceQuestionPaperQuestionWithBankItem(
       question.question_paper_id
     );
 
+  // Exclude sibling sets too (strict cross-set disjointness).
+  const siblingQuestions =
+    await listSiblingPaperQuestions(
+      question.question_paper_id
+    ).catch(() => []);
+
   const excludeTexts =
     new Set(
-      paperQuestions
-        .filter(
+      [
+        ...paperQuestions.filter(
           (row) =>
             row.id !==
             question.id
-        )
-        .map(
-          (row) =>
-            normalizeQuestionText(
-              row.question_text
-            )
-        )
+        ),
+        ...siblingQuestions,
+      ].map(
+        (row) =>
+          normalizeQuestionText(
+            row.question_text
+          )
+      )
     );
+
+  const excludeBankIds = new Set(
+    [
+      question.question_bank_id,
+      ...siblingQuestions.map(
+        (row) => row.question_bank_id
+      ),
+    ].filter(
+      (id): id is string => Boolean(id)
+    )
+  );
 
   let bankQuestion:
     | QuestionBankRow
@@ -8182,12 +8726,7 @@ export async function replaceQuestionPaperQuestionWithBankItem(
           courseOutcomeId:
             question.course_outcome_id,
 
-          excludeIds:
-            question.question_bank_id
-              ? [
-                  question.question_bank_id,
-                ]
-              : [],
+          excludeIds: [...excludeBankIds],
         },
         10
       );
@@ -8195,6 +8734,7 @@ export async function replaceQuestionPaperQuestionWithBankItem(
     bankQuestion =
       candidates.find(
         (candidate) =>
+          !excludeBankIds.has(candidate.id) &&
           !isNearDuplicateQuestion(
             candidate.question_text,
             excludeTexts
@@ -8209,13 +8749,14 @@ export async function replaceQuestionPaperQuestionWithBankItem(
   }
 
   if (
+    excludeBankIds.has(bankQuestion.id) ||
     isNearDuplicateQuestion(
       bankQuestion.question_text,
       excludeTexts
     )
   ) {
     throw new UnprocessableEntityError(
-      "The selected replacement question is too similar to another question already present in this paper."
+      "The selected replacement question is already used in this paper or another set of this paper, or is too similar to one. Sets must stay strictly disjoint; choose a different question."
     );
   }
 

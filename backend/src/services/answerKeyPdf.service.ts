@@ -1,4 +1,5 @@
 import { listAnswerKeysForPaper } from "./answerKey.service";
+import { stripDemoMarkers } from "../utils/templateQuestionGenerator";
 import {
   checkPageBreak,
   createPdfDocument,
@@ -29,7 +30,7 @@ export async function generateAnswerKeyPdf(paperId: string): Promise<GeneratedPd
   drawReportHeader(doc, [
     paper.department_name,
     subject ? `${subject.subject_code} - ${subject.subject_name}` : "",
-    `${paper.exam_title} (${paper.exam_type}) - ${paper.set_name}`,
+    `${stripDemoMarkers(paper.exam_title)} (${paper.exam_type}) - ${stripDemoMarkers(paper.set_name)}`,
   ]);
 
   useLatinFont(doc, true);
@@ -53,7 +54,7 @@ export async function generateAnswerKeyPdf(paperId: string): Promise<GeneratedPd
     useLatinFont(doc, true);
     doc
       .fontSize(10)
-      .text(`${question.question_number}. ${question.question_text} (${question.marks} Marks)`);
+      .text(`${question.question_number}. ${stripDemoMarkers(question.question_text)} (${question.marks} Marks)`);
     doc.moveDown(0.2);
 
     if (!answerKey) {
@@ -105,5 +106,5 @@ export async function generateAnswerKeyPdf(paperId: string): Promise<GeneratedPd
   }
 
   const buffer = await finalizePdf(doc);
-  return { buffer, filename: `AnswerKey_${paper.exam_title}_${paper.set_name}` };
+  return { buffer, filename: `AnswerKey_${stripDemoMarkers(paper.exam_title)}_${stripDemoMarkers(paper.set_name)}` };
 }

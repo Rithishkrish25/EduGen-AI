@@ -40,6 +40,7 @@ import {
   getUserAnalyticsHandler,
 } from "../controllers/analytics.controller";
 import { listAuditLogsHandler } from "../controllers/auditLog.controller";
+import { getAdminAiUsageHandler } from "../controllers/aiUsageAdmin.controller";
 import {
   getAdminSubjectReadinessHandler,
   listAdminReadinessHandler,
@@ -57,6 +58,7 @@ import {
   setUserRoleHandler,
   setUserStatusHandler,
 } from "../controllers/userManagement.controller";
+import { postBulkAccountsHandler } from "../controllers/bulkAccounts.controller";
 import { authenticate, requireRole } from "../middleware/auth.middleware";
 
 const router = Router();
@@ -104,6 +106,9 @@ router.patch("/users/:userId/status", setUserStatusHandler);
 router.patch("/users/:userId/role", setUserRoleHandler);
 router.get("/users/:userId/activity", getUserActivityHandler);
 
+// Bulk account creation (rows[] or csv text). Admin-only via router guard.
+router.post("/bulk-accounts", postBulkAccountsHandler);
+
 router.get("/usage-policies", listUsagePoliciesHandler);
 router.post("/usage-policies", createUsagePolicyHandler);
 router.put("/usage-policies/:policyId", updateUsagePolicyHandler);
@@ -112,6 +117,8 @@ router.delete("/usage-policies/:policyId", deleteUsagePolicyHandler);
 router.get("/analytics/overview", getOverviewAnalyticsHandler);
 router.get("/analytics/users", getUserAnalyticsHandler);
 router.get("/analytics/ai-usage", getAiUsageAnalyticsHandler);
+// Free-quota generation usage: calls today, cache/bank reuse, queue.
+router.get("/ai-usage", getAdminAiUsageHandler);
 router.get("/analytics/academic", getAcademicAnalyticsHandler);
 router.get("/analytics/content", getContentAnalyticsHandler);
 router.get("/analytics/readiness", listAdminReadinessHandler);

@@ -1,12 +1,15 @@
 import { pool } from "../config/database";
 import { AnswerKeyRow, QuestionPaperQuestionRow } from "../types";
 import { generateValidatedJson } from "../utils/aiJson";
-import { UnprocessableEntityError } from "../utils/errors";
 import {
   buildContextBlock,
-  INSUFFICIENT_MATERIAL_MESSAGE,
   retrieveRelevantChunks,
 } from "./rag.service";
+import { inferQuestionAngle } from "../utils/questionPaperSets";
+import {
+  buildTemplateAnswerKey,
+  cleanTopicLabel,
+} from "../utils/templateQuestionGenerator";
 
 const ANSWER_KEY_COLUMNS = `id, question_paper_question_id, model_answer, key_points, marks_breakdown,
   expected_diagram_or_formula, created_at, updated_at`;
@@ -140,13 +143,49 @@ function isValidRawAnswerKey(value: unknown): value is RawAnswerKey {
   return true;
 }
 
+/** Topic phrase lifted from the question text for marking points. */
+function topicFromQuestionText(questionText: string): string {
+  const cleaned = questionText
+    .replace(/^\(i+\)\s*/i, "")
+    .replace(
+      /^(define|explain|describe|discuss|illustrate|compare|contrast|differentiate between|distinguish between|analyse|analyze|evaluate|justify|design|list|state|what is meant by|what is)\s+(the\s+)?/i,
+      ""
+    )
+    .split(/\b(with|and discuss|in detail|for|using)\b/i)[0]
+    .replace(/[?.:;]+$/, "")
+    .trim();
+  const topic = cleanTopicLabel(cleaned);
+  return topic.length >= 3 && topic.length <= 90 ? topic : "the topic of this question";
+}
+
 export async function generateAnswerKeyForQuestion(
   subjectId: string,
   question: QuestionPaperQuestionRow
 ): Promise<AnswerKeyRow> {
-  const chunks = await retrieveRelevantChunks(subjectId, question.question_text);
+  /*
+   * Without approved material or an AI provider, still produce a
+   * marking-scheme answer key (key points + marks breakdown) from
+   * the question itself instead of failing.
+   */
+  const templateKey = () =>
+    upsertAnswerKey(
+      question.id,
+      buildTemplateAnswerKey({
+        topic: topicFromQuestionText(question.question_text),
+        marks: question.marks,
+        angle: inferQuestionAngle(question.question_text),
+        questionText: question.question_text,
+      })
+    );
+
+  let chunks;
+  try {
+    chunks = await retrieveRelevantChunks(subjectId, question.question_text);
+  } catch {
+    return templateKey();
+  }
   if (chunks.length === 0) {
-    throw new UnprocessableEntityError(INSUFFICIENT_MATERIAL_MESSAGE);
+    return templateKey();
   }
 
   const contextBlock = buildContextBlock(chunks);
@@ -169,11 +208,17 @@ Return ONLY JSON with no markdown fences, in this exact shape:
 Context:
 ${contextBlock}`;
 
-  const parsed = await generateValidatedJson<RawAnswerKey>(
-    buildPrompt,
-    isValidRawAnswerKey,
-    'A JSON object like {"modelAnswer": "...", "keyPoints": ["..."], "marksBreakdown": [{"label": "...", "marks": 0}], "expectedDiagramOrFormula": null}'
-  );
+  let parsed: RawAnswerKey;
+  try {
+    parsed = await generateValidatedJson<RawAnswerKey>(
+      buildPrompt,
+      isValidRawAnswerKey,
+      'A JSON object like {"modelAnswer": "...", "keyPoints": ["..."], "marksBreakdown": [{"label": "...", "marks": 0}], "expectedDiagramOrFormula": null}'
+    );
+  } catch {
+    // No AI key / providers unavailable: marking-scheme fallback.
+    return templateKey();
+  }
 
   return upsertAnswerKey(question.id, {
     modelAnswer: parsed.modelAnswer,

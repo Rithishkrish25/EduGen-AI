@@ -484,6 +484,36 @@ export async function listQuestionsForPaper(
   return result.rows;
 }
 
+/**
+ * Questions in the OTHER sets generated from the same template
+ * (Set B/C... when editing Set A). Regenerate/replace must exclude these
+ * too, otherwise a single-question edit could silently break the strict
+ * cross-set disjointness the sets were generated with. Papers without a
+ * template have no siblings.
+ */
+export async function listSiblingPaperQuestions(
+  questionPaperId: string
+): Promise<QuestionPaperQuestionRow[]> {
+  const result =
+    await pool.query<QuestionPaperQuestionRow>(
+      `SELECT ${QUESTION_COLUMNS.split(",")
+        .map((column) => `q.${column.trim()}`)
+        .join(", ")}
+       FROM question_paper_questions q
+       JOIN question_papers sibling
+         ON sibling.id = q.question_paper_id
+       JOIN question_papers current_paper
+         ON current_paper.id = $1
+       WHERE sibling.template_id IS NOT NULL
+         AND sibling.template_id = current_paper.template_id
+         AND sibling.id <> current_paper.id
+       ORDER BY sibling.set_name ASC, q.display_order ASC`,
+      [questionPaperId]
+    );
+
+  return result.rows;
+}
+
 export async function getQuestionPaperQuestionById(
   id: string
 ): Promise<QuestionPaperQuestionRow | null> {

@@ -17,10 +17,24 @@ export function isGeminiConfigured(): boolean {
   return env.geminiApiKey.trim().length > 0;
 }
 
+/** Strip the API key from any provider error text before it is
+ *  logged or returned to a client. */
+function sanitizeGeminiMessage(message: string): string {
+  return env.geminiApiKey
+    ? message.split(env.geminiApiKey).join("[redacted]")
+    : message;
+}
+
+function geminiFailure(prefix: string, error: unknown): GeminiError {
+  const detail =
+    error instanceof Error ? sanitizeGeminiMessage(error.message) : "";
+  return new GeminiError(detail ? `${prefix}: ${detail}` : prefix, 502);
+}
+
 function getClient(): GoogleGenAI {
   if (!isGeminiConfigured()) {
     throw new GeminiError(
-      "Gemini is not configured",
+      "Gemini is not configured (set GEMINI_API_KEY)",
       503
     );
   }
@@ -97,7 +111,7 @@ export async function generateFromGemini(
   } catch (error) {
     console.error(
       "Gemini generation error:",
-      error
+      error instanceof Error ? sanitizeGeminiMessage(error.message) : error
     );
 
     if (error instanceof GeminiError) {
@@ -114,12 +128,7 @@ export async function generateFromGemini(
       );
     }
 
-    throw new GeminiError(
-      error instanceof Error
-        ? `Gemini generation failed: ${error.message}`
-        : "Unable to reach Gemini",
-      502
-    );
+    throw geminiFailure("Gemini generation failed", error);
   } finally {
     cancel();
   }
@@ -152,7 +161,7 @@ export async function generateGeminiEmbedding(
   try {
     const response =
       await ai.models.embedContent({
-        model: "gemini-embedding-001",
+        model: env.geminiEmbedModel,
         contents: text,
         config: {
           outputDimensionality: 768,
@@ -176,7 +185,7 @@ export async function generateGeminiEmbedding(
   } catch (error) {
     console.error(
       "Gemini embedding error:",
-      error
+      error instanceof Error ? sanitizeGeminiMessage(error.message) : error
     );
 
     if (error instanceof GeminiError) {
@@ -193,12 +202,7 @@ export async function generateGeminiEmbedding(
       );
     }
 
-    throw new GeminiError(
-      error instanceof Error
-        ? `Gemini embedding failed: ${error.message}`
-        : "Unable to generate Gemini embedding",
-      502
-    );
+    throw geminiFailure("Gemini embedding failed", error);
   } finally {
     cancel();
   }
@@ -279,7 +283,7 @@ export async function generateGeminiEmbeddings(
 
       const response =
         await ai.models.embedContent({
-          model: "gemini-embedding-001",
+          model: env.geminiEmbedModel,
           contents: batch,
           config: {
             outputDimensionality: 768,
@@ -317,12 +321,10 @@ export async function generateGeminiEmbeddings(
       }
     } catch (error) {
       console.error(
-        `Gemini embedding batch failed at chunk ${start + 1}-${Math.min(
-          start +
-            GEMINI_EMBEDDING_BATCH_SIZE,
-          nonEmpty.length
-        )}:`,
-        error
+        "Gemini embedding batch failed:",
+        error instanceof Error
+          ? sanitizeGeminiMessage(error.message)
+          : error
       );
 
       if (error instanceof GeminiError) {
@@ -339,12 +341,7 @@ export async function generateGeminiEmbeddings(
         );
       }
 
-      throw new GeminiError(
-        error instanceof Error
-          ? `Gemini batch embedding failed: ${error.message}`
-          : "Unable to generate Gemini embeddings",
-        502
-      );
+      throw geminiFailure("Gemini batch embedding failed", error);
     } finally {
       cancel();
     }
@@ -369,7 +366,9 @@ export async function generateGeminiEmbeddings(
 }
 
 /**
- * Check Gemini availability.
+ * Check Gemini availability with a real generation call. This uses
+ * API quota, so health endpoints only run it on explicit deep checks
+ * (see health.routes.ts); "configured" is reported separately.
  */
 export async function checkGeminiHealth(): Promise<boolean> {
   if (!isGeminiConfigured()) {

@@ -40,6 +40,7 @@ import {
   regenerateStudyPlanHandler,
   setStudyPlanItemCompletionHandler,
 } from "../controllers/studyPlanner.controller";
+import { getWeakTopicsHandler } from "../controllers/weakTopics.controller";
 import { authenticate, requireRole } from "../middleware/auth.middleware";
 
 const router = Router();
@@ -84,5 +85,7 @@ router.post("/study-plans/:planId/regenerate", regenerateStudyPlanHandler);
 router.patch("/study-plan-items/:itemId/complete", setStudyPlanItemCompletionHandler);
 
 router.get("/online-classes", listStudentOnlineClassesHandler);
+
+router.get("/weak-topics", getWeakTopicsHandler);
 
 export default router;

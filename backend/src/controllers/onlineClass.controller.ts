@@ -11,6 +11,7 @@ import {
   updateOnlineClass,
 } from "../services/onlineClass.service";
 import { getStudentContext } from "../services/studentAccess.service";
+import { notifyStudentsForSubject } from "../services/notifications.service";
 import { getSubjectRawById, listSubjectsForStudent } from "../services/subject.service";
 import { OnlineClassRow } from "../types";
 import { ConflictError, handleKnownError, NotFoundError, ValidationError } from "../utils/errors";
@@ -105,6 +106,12 @@ export async function createOnlineClassHandler(req: Request, res: Response, next
     }
 
     const onlineClass = await createOnlineClass(req.user!.id, subjectId, validated);
+    await notifyStudentsForSubject(subjectId, {
+      type: "online_class_scheduled",
+      title: `Online class: ${onlineClass.title}`,
+      body: `${onlineClass.class_date} at ${onlineClass.start_time}`,
+      link: "/student/online-classes",
+    });
     res.status(201).json({ success: true, onlineClass });
   } catch (error) {
     handleKnownError(error, res, next);

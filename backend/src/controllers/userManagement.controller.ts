@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { findUserById } from "../services/auth.service";
+import { notifyUser } from "../services/notifications.service";
 import { listAuditLogsForUser, recordAudit } from "../services/audit.service";
 import {
   getUserActivitySummary,
@@ -93,6 +94,15 @@ export async function setUserStatusHandler(req: Request, res: Response, next: Ne
       entityId: userId,
       summary: `${isActive ? "Activated" : "Deactivated"} account for ${existing.full_name} (${existing.email})`,
     });
+
+    if (isActive && !existing.is_active) {
+      await notifyUser(userId, {
+        type: "account_approved",
+        title: "Your account is approved",
+        body: "You can now sign in to EduGen AI.",
+        link: existing.role === "staff" ? "/staff/dashboard" : "/student/dashboard",
+      });
+    }
 
     res.json({ success: true, user: toAdminSafeProfile(updated) });
   } catch (error) {
