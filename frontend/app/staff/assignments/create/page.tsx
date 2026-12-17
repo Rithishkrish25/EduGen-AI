@@ -66,16 +66,27 @@ function CreateAssignmentForm() {
   const [studentIds, setStudentIds] = useState<string[]>([]);
   const [manualStudents, setManualStudents] = useState<ManualStudentEntry[]>([]);
 
-  // Source docs
-  const [sourceDocs, setSourceDocs] = useState<SafeDocument[]>([]);
+  // Source docs (keyed by subject so stale lists never show for a new subject)
+  const [sourceDocsState, setSourceDocsState] = useState<{
+    subjectId: string;
+    documents: SafeDocument[];
+  }>({ subjectId: "", documents: [] });
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [uploadDocError, setUploadDocError] = useState("");
 
   // Data from server
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [units, setUnits] = useState<UnitOption[]>([]);
-  const [noUnitsWarning, setNoUnitsWarning] = useState(false);
+  const [unitsState, setUnitsState] = useState<{
+    subjectId: string;
+    units: UnitOption[];
+    warning: boolean;
+  }>({ subjectId: "", units: [], warning: false });
+  const units = unitsState.subjectId === subjectId ? unitsState.units : [];
+  const noUnitsWarning =
+    subjectId !== "" && unitsState.subjectId === subjectId && unitsState.warning;
+  const sourceDocs =
+    sourceDocsState.subjectId === subjectId ? sourceDocsState.documents : [];
 
   // UI state
   const [submitting, setSubmitting] = useState(false);
@@ -95,7 +106,6 @@ function CreateAssignmentForm() {
   // ── Load assignment data in edit mode ───────────────────────────────────────
   useEffect(() => {
     if (!editId) return;
-    setLoadingEdit(true);
     getAssignment(editId)
       .then(({ assignment: a }) => {
         setAssignmentName(a.assignmentName);
@@ -124,42 +134,45 @@ function CreateAssignmentForm() {
 
   // ── Re-fetch units and source docs when subject changes ─────────────────────
   useEffect(() => {
-    if (!subjectId) {
-      setUnits([]);
-      setSourceDocs([]);
-      setNoUnitsWarning(false);
-      return;
-    }
+    if (!subjectId) return;
+    let active = true;
 
     listUnits(subjectId)
       .then(({ units: u }) => {
+        if (!active) return;
         const opts: UnitOption[] = u.map((unit: Unit) => ({
           id: unit.id,
           unit_number: unit.unit_number,
           unit_title: unit.unit_title,
         }));
-        setUnits(opts);
-        setNoUnitsWarning(opts.length === 0);
+        setUnitsState({ subjectId, units: opts, warning: opts.length === 0 });
       })
       .catch(() => {
-        setUnits([]);
-        setNoUnitsWarning(true);
+        if (active) setUnitsState({ subjectId, units: [], warning: true });
       });
 
     listAssignmentDocuments(subjectId)
-      .then(({ documents }) => setSourceDocs(documents))
-      .catch(() => setSourceDocs([]));
+      .then(({ documents }) => {
+        if (active) setSourceDocsState({ subjectId, documents });
+      })
+      .catch(() => {
+        if (active) setSourceDocsState({ subjectId, documents: [] });
+      });
+
+    return () => {
+      active = false;
+    };
   }, [subjectId]);
 
-  // ── Sync blueprint row count with questionsPerStudent ───────────────────────
-  useEffect(() => {
+  function handleQuestionsPerStudentChange(value: number) {
+    setQuestionsPerStudent(value);
     setBlueprint((prev) => {
-      if (questionsPerStudent > prev.length) {
-        return [...prev, ...Array(questionsPerStudent - prev.length).fill(null).map(emptySlot)];
+      if (value > prev.length) {
+        return [...prev, ...Array(value - prev.length).fill(null).map(emptySlot)];
       }
-      return prev.slice(0, questionsPerStudent);
+      return prev.slice(0, value);
     });
-  }, [questionsPerStudent]);
+  }
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
 
@@ -194,7 +207,7 @@ function CreateAssignmentForm() {
       await uploadStaffDocument(subjectId, fd);
       // Re-fetch docs list
       const { documents } = await listAssignmentDocuments(subjectId);
-      setSourceDocs(documents);
+      setSourceDocsState({ subjectId, documents });
     } catch (err) {
       setUploadDocError(err instanceof ApiError ? err.message : "Upload failed");
     } finally {
@@ -345,7 +358,7 @@ function CreateAssignmentForm() {
           value={questionsPerStudent}
           onChange={(e) => {
             const v = Math.min(10, Math.max(1, parseInt(e.target.value) || 1));
-            setQuestionsPerStudent(v);
+            handleQuestionsPerStudentChange(v);
           }}
           disabled={submitting}
           className="w-24 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary disabled:opacity-60"

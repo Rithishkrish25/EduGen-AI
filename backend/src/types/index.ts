@@ -405,6 +405,13 @@ export interface QuestionBankRow {
   last_used_at: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Subtopic + question angle (migration 027). Optional because the
+   * columns are probed at runtime: pre-migration databases and rows
+   * saved before 027 simply do not carry them.
+   */
+  subtopic?: string | null;
+  question_angle?: string | null;
 }
 
 export type AnswerRule = "answer_all" | "answer_any";
@@ -537,6 +544,47 @@ export interface ValidationReport {
     missing: string[];
   };
   warnings: string[];
+  /**
+   * Strict cross-set disjointness proof for multi-set generation.
+   * overlapCount must be 0: no shared bank id, exact normalised text or
+   * near-duplicate (token-Jaccard >= similarityThreshold) across sets.
+   * Optional for papers generated before this report existed.
+   */
+  crossSetOverlap?: {
+    overlapCount: number;
+    disjoint: boolean;
+    similarityThreshold: number;
+    comparedSets: string[];
+    pairs: Array<{
+      setA: string;
+      setB: string;
+      overlapCount: number;
+      sharedQuestionIds: string[];
+      exactTextMatches: number;
+      nearDuplicateMatches: number;
+      maxSimilarity: number;
+    }>;
+    message: string;
+  };
+  /**
+   * Subtopic coverage matrix: unit x subtopic x CO x Bloom x angle.
+   * Optional for papers generated before this report existed.
+   */
+  subtopicCoverage?: {
+    totalQuestions: number;
+    distinctSubtopics: number;
+    distinctAngles: number;
+    anglesUsed: string[];
+    subtopicsByUnit: Record<string, string[]>;
+    matrix: Array<{
+      unitId: string | null;
+      subtopic: string;
+      courseOutcomeId: string | null;
+      bloomLevel: string | null;
+      angle: string;
+      count: number;
+    }>;
+  };
 }
 
 export type AiFeature =

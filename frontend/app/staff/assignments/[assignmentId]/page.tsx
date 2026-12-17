@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import Pagination from "@/components/Pagination";
@@ -78,7 +78,6 @@ function PaperStatus({ paper }: { paper: StudentPaperSummary }) {
 
 export default function AssignmentDetailPage() {
   const params = useParams();
-  const router = useRouter();
   const assignmentId = params.assignmentId as string;
 
   const [assignment, setAssignment] = useState<AssignmentRow | null>(null);
@@ -95,7 +94,7 @@ export default function AssignmentDetailPage() {
 
   // Consolidated view state
   const [allPapersDetail, setAllPapersDetail] = useState<StudentPaperDetail[]>([]);
-  const [loadingConsolidated, setLoadingConsolidated] = useState(false);
+  const [consolidatedLoadedFor, setConsolidatedLoadedFor] = useState<string | null>(null);
 
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -124,9 +123,9 @@ export default function AssignmentDetailPage() {
   }, [assignmentId]);
 
   // ── Fetch papers ────────────────────────────────────────────────────────────
-  const fetchPapers = useCallback(async () => {
+  const fetchPapers = useCallback(async (pageOverride?: number) => {
     try {
-      const data = await listPapers(assignmentId, page, 20);
+      const data = await listPapers(assignmentId, pageOverride ?? page, 20);
       setPapers(data.papers);
       setTotalPages(Math.max(1, Math.ceil(data.total / 20)));
     } catch {
@@ -163,25 +162,50 @@ export default function AssignmentDetailPage() {
   // ── Initial load ────────────────────────────────────────────────────────────
   useEffect(() => {
     let active = true;
-    setLoading(true);
 
-    Promise.all([fetchAssignment(), fetchPapers()])
-      .finally(() => {
-        if (active) setLoading(false);
+    const assignmentPromise = getAssignment(assignmentId)
+      .then(({ assignment: a }) => {
+        if (!active) return;
+        setAssignment(a);
+        if (a.subjectId) {
+          listUnits(a.subjectId)
+            .then(({ units: u }) => {
+              if (active) setUnits(u);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (active)
+          setError(
+            err instanceof ApiError ? err.message : "Failed to load assignment"
+          );
       });
+
+    const papersPromise = listPapers(assignmentId, 1, 20)
+      .then((data) => {
+        if (!active) return;
+        setPapers(data.papers);
+        setTotalPages(Math.max(1, Math.ceil(data.total / 20)));
+      })
+      .catch(() => {
+        // silent — papers section just shows empty
+      });
+
+    Promise.allSettled([assignmentPromise, papersPromise]).finally(() => {
+      if (active) setLoading(false);
+    });
 
     return () => {
       active = false;
       stopPolling();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignmentId]);
 
-  // ── Re-fetch papers when page changes ──────────────────────────────────────
-  useEffect(() => {
-    if (!loading) fetchPapers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page]);
+  function handlePapersPageChange(nextPage: number) {
+    setPage(nextPage);
+    fetchPapers(nextPage);
+  }
 
   // ── Start polling if assignment is generating ───────────────────────────────
   useEffect(() => {
@@ -236,7 +260,6 @@ export default function AssignmentDetailPage() {
 
   // ── Consolidated view: load all papers with questions ───────────────────────
   const loadAllPapersWithQuestions = useCallback(async () => {
-    setLoadingConsolidated(true);
     try {
       // Paginate through all summaries first
       const PAGE_SIZE = 100;
@@ -257,19 +280,27 @@ export default function AssignmentDetailPage() {
 
       // Sort by paperIndex ascending
       details.sort((a, b) => a.paperIndex - b.paperIndex);
-      setAllPapersDetail(details);
+      return details;
     } catch {
       // Non-fatal — consolidated view stays empty
-    } finally {
-      setLoadingConsolidated(false);
+      return [] as StudentPaperDetail[];
     }
   }, [assignmentId]);
 
   // Trigger consolidated load whenever assignment becomes exportable
   useEffect(() => {
-    if (assignment && EXPORTABLE.includes(assignment.status)) {
-      loadAllPapersWithQuestions();
-    }
+    if (!assignment || !EXPORTABLE.includes(assignment.status)) return;
+    let active = true;
+    loadAllPapersWithQuestions()
+      .then((details) => {
+        if (active) setAllPapersDetail(details);
+      })
+      .finally(() => {
+        if (active) setConsolidatedLoadedFor(assignmentId);
+      });
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignment?.status]);
 
@@ -283,6 +314,10 @@ export default function AssignmentDetailPage() {
     try { await downloadConsolidatedDocx(assignmentId); }
     catch (err) { setActionError(err instanceof ApiError ? err.message : "Download failed"); }
   }
+
+  const loadingConsolidated =
+    Boolean(assignment && EXPORTABLE.includes(assignment.status)) &&
+    consolidatedLoadedFor !== assignmentId;
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
   function subjectName(subjectId: string): string {
@@ -610,7 +645,7 @@ export default function AssignmentDetailPage() {
               )}
             </tbody>
           </table>
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <Pagination page={page} totalPages={totalPages} onPageChange={handlePapersPageChange} />
         </div>
       </DashboardLayout>
     </RequireRole>

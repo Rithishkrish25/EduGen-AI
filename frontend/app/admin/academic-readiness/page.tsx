@@ -30,8 +30,6 @@ export default function AdminAcademicReadinessPage() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
 
     listAdminQuizQuestions({ page, limit: 20 })
       .then((result) => {
@@ -137,7 +135,7 @@ export default function AdminAcademicReadinessPage() {
             <button
               type="button"
               disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => { setLoading(true); setError(""); setPage((p) => Math.max(1, p - 1)); }}
               className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-primary/5 disabled:opacity-40"
             >
               Previous
@@ -148,7 +146,7 @@ export default function AdminAcademicReadinessPage() {
             <button
               type="button"
               disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => { setLoading(true); setError(""); setPage((p) => Math.min(totalPages, p + 1)); }}
               className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-primary/5 disabled:opacity-40"
             >
               Next

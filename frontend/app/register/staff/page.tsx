@@ -10,6 +10,15 @@ import {
   registerStaffRequest,
   RegistrationOptionDepartment,
 } from "@/lib/api";
+import { clearDemoSession } from "@/lib/demo";
+import { DEMO_MODE_ENABLED } from "@/lib/mode";
+import {
+  DemoAccountError,
+  FALLBACK_REGISTRATION_DEPARTMENTS,
+  isFallbackDepartment,
+  registerLocalAccount,
+  shouldRegisterLocally,
+} from "@/lib/demoAccounts";
 
 interface FormState {
   fullName: string;
@@ -37,8 +46,9 @@ export default function StaffRegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [departments, setDepartments] = useState<RegistrationOptionDepartment[]>([]);
-  const [optionsError, setOptionsError] = useState("");
   const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsReloadKey, setOptionsReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -48,9 +58,18 @@ export default function StaffRegisterPage() {
         if (active) setDepartments(data.departments);
       })
       .catch((err) => {
-        if (active) {
+        if (!active) return;
+        if (DEMO_MODE_ENABLED) {
+          // Demo mode only: sample departments.
+          setDepartments(FALLBACK_REGISTRATION_DEPARTMENTS);
+        } else {
+          // Real mode: no demo fallback — friendly waking-up
+          // message with a retry. Staff registration goes to the
+          // real backend as pending admin approval.
           setOptionsError(
-            err instanceof ApiError ? err.message : "Failed to load registration options"
+            err instanceof ApiError
+              ? err.message
+              : "Could not load departments. Please try again."
           );
         }
       })
@@ -61,7 +80,7 @@ export default function StaffRegisterPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [optionsReloadKey]);
 
   function updateFormField<K extends keyof FormState>(field: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -82,6 +101,7 @@ export default function StaffRegisterPage() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (loading) return;
     setError("");
 
     const validationError = validate();
@@ -91,7 +111,33 @@ export default function StaffRegisterPage() {
     }
 
     setLoading(true);
+    clearDemoSession();
+
+    const department = departments.find((d) => d.id === form.departmentId);
+
+    // Browser-local registration, saved as pending — an admin
+    // approves it from Admin -> Users, and only then can this
+    // staff account sign in.
+    async function registerLocally() {
+      await registerLocalAccount({
+        fullName: form.fullName.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        role: "staff",
+        department: department?.name ?? null,
+        departmentCode: department?.code ?? null,
+      });
+      setSuccess(true);
+    }
+
     try {
+      // Sample/fallback department options have non-UUID ids the
+      // server would reject ("A valid department is required") even
+      // though the user selected one — register locally instead.
+      if (DEMO_MODE_ENABLED && isFallbackDepartment(department)) {
+        await registerLocally();
+        return;
+      }
       await registerStaffRequest({
         fullName: form.fullName.trim(),
         email: form.email.trim(),
@@ -101,27 +147,65 @@ export default function StaffRegisterPage() {
       });
       setSuccess(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Registration failed. Please try again.");
+      // Server unavailable or rejected the department itself:
+      // save the registration in this browser as pending.
+      if (
+        DEMO_MODE_ENABLED &&
+        shouldRegisterLocally({
+          department,
+          errorStatus: err instanceof ApiError ? err.status : null,
+          errorMessage: err instanceof Error ? err.message : null,
+        })
+      ) {
+        try {
+          await registerLocally();
+        } catch (localErr) {
+          setError(
+            localErr instanceof DemoAccountError
+              ? localErr.message
+              : "Registration failed. Please try again."
+          );
+        }
+      } else {
+        setError(err instanceof ApiError ? err.message : "Registration failed. Please try again.");
+      }
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <AuthLayout title="Staff Registration" subtitle="Create your EduGen AI faculty account" wide>
+    <AuthLayout title="Staff Registration" subtitle="Register as staff — admin approval is required before sign-in" wide>
       <div className="rounded-md border border-border bg-background p-7 shadow-[var(--shadow-raised)]">
         {success ? (
           <div className="rounded-md border border-accent/30 bg-accent/10 p-4 text-center text-sm text-accent-hover">
-            <p className="font-semibold text-foreground">Registration submitted.</p>
+            <p className="font-semibold text-foreground">Registration submitted — waiting for admin approval.</p>
             <p className="mt-1">
-              Your account requires Admin approval before you can sign in.
+              Your request has gone to the admin. Once an admin accepts it,
+              you can sign in with this email and password.
             </p>
             <Link href="/login" className="mt-3 inline-block font-medium text-primary hover:underline">
-              Return to login
+              Return to sign in
             </Link>
           </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+            {optionsError && (
+              <p role="alert" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-foreground">
+                {optionsError}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsLoading(true);
+                    setOptionsError("");
+                    setOptionsReloadKey((key) => key + 1);
+                  }}
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Retry
+                </button>
+              </p>
+            )}
             <FormField label="Full Name" htmlFor="fullName">
               <input
                 id="fullName"
@@ -175,8 +259,6 @@ export default function StaffRegisterPage() {
               />
               Show password
             </label>
-
-            {optionsError && <p className="text-sm text-danger">{optionsError}</p>}
 
             <FormField label="Department" htmlFor="departmentId">
               <select

@@ -6,9 +6,9 @@
   --font-serif: Georgia, "Times New Roman", Times, serif;
 
   /* Institutional academic palette: midnight navy + warm gold accent. */
-  --page: #eef1f0;
-  --background: #ffffff;
-  --surface: #ffffff;
+  --page: #f6f1e7;
+  --background: #fffdf8;
+  --surface: #fffdf8;
   --surface-muted: #f5f4ef;
   --foreground: #1a2233;
   --primary: #0b2545;
@@ -63,6 +63,17 @@
 
 body {
   font-family: var(--font-sans);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgba(184, 134, 44, 0.28);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Small uppercase "academic label" used above section headings site-wide. */

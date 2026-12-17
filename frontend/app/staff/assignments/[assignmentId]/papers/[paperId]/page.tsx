@@ -37,8 +37,6 @@ export default function PaperDetailPage() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
 
     getPaper(assignmentId, paperId)
       .then(({ paper: p }) => {

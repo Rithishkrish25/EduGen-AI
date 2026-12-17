@@ -2,16 +2,28 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import AuthLayout from "@/components/AuthLayout";
 import FormField from "@/components/FormField";
 import {
   ApiError,
   getRegistrationOptions,
+  loginRequest,
   registerStudentRequest,
   RegistrationOptionDepartment,
   RegistrationOptionSemester,
 } from "@/lib/api";
+import { clearDemoSession } from "@/lib/demo";
+import {
+  DemoAccountError,
+  FALLBACK_REGISTRATION_DEPARTMENTS,
+  FALLBACK_REGISTRATION_SEMESTERS,
+  isFallbackDepartment,
+  registerLocalAccount,
+  shouldRegisterLocally,
+} from "@/lib/demoAccounts";
+import { DEMO_MODE_ENABLED } from "@/lib/mode";
+import { useSession } from "@/lib/session";
 
 interface FormState {
   fullName: string;
@@ -37,6 +49,7 @@ const INITIAL_STATE: FormState = {
 
 export default function StudentRegisterPage() {
   const router = useRouter();
+  const { refresh } = useSession();
   const [form, setForm] = useState<FormState>(INITIAL_STATE);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
@@ -45,8 +58,14 @@ export default function StudentRegisterPage() {
 
   const [departments, setDepartments] = useState<RegistrationOptionDepartment[]>([]);
   const [semesters, setSemesters] = useState<RegistrationOptionSemester[]>([]);
-  const [optionsError, setOptionsError] = useState("");
   const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState("");
+  const [optionsReloadKey, setOptionsReloadKey] = useState(0);
+  const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (redirectTimer.current) clearTimeout(redirectTimer.current);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -58,9 +77,18 @@ export default function StudentRegisterPage() {
         setSemesters(data.semesters);
       })
       .catch((err) => {
-        if (active) {
+        if (!active) return;
+        if (DEMO_MODE_ENABLED) {
+          // Demo mode only: sample departments/semesters.
+          setDepartments(FALLBACK_REGISTRATION_DEPARTMENTS);
+          setSemesters(FALLBACK_REGISTRATION_SEMESTERS);
+        } else {
+          // Real mode: no demo fallback — show the friendly
+          // server-waking-up message with a retry.
           setOptionsError(
-            err instanceof ApiError ? err.message : "Failed to load registration options"
+            err instanceof ApiError
+              ? err.message
+              : "Could not load departments. Please try again."
           );
         }
       })
@@ -71,7 +99,7 @@ export default function StudentRegisterPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [optionsReloadKey]);
 
   function updateFormField<K extends keyof FormState>(field: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -87,7 +115,7 @@ export default function StudentRegisterPage() {
     if (!form.departmentId) return "Department is required";
 
     const year = Number(form.year);
-    if (!Number.isInteger(year) || year <= 0) return "A valid year is required";
+    if (!Number.isInteger(year) || year < 1 || year > 10) return "Year must be between 1 and 10";
 
     const semester = Number(form.semester);
     if (!semesters.some((s) => s.semesterNumber === semester)) {
@@ -101,6 +129,7 @@ export default function StudentRegisterPage() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (loading) return;
     setError("");
 
     const validationError = validate();
@@ -110,7 +139,36 @@ export default function StudentRegisterPage() {
     }
 
     setLoading(true);
+    clearDemoSession();
+
+    const department = departments.find((d) => d.id === form.departmentId);
+
+    // Browser-local registration: students enter immediately under
+    // their own name (demo workspace) when the live server cannot
+    // take the registration.
+    async function registerLocally() {
+      await registerLocalAccount({
+        fullName: form.fullName.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        role: "student",
+        department: department?.name ?? null,
+        departmentCode: department?.code ?? null,
+        year: Number(form.year),
+        semester: Number(form.semester),
+      });
+      await refresh();
+      router.push("/student/dashboard");
+    }
+
     try {
+      // Sample/fallback department options have non-UUID ids the
+      // server would reject ("A valid department is required") even
+      // though the user selected one — register locally instead.
+      if (DEMO_MODE_ENABLED && isFallbackDepartment(department)) {
+        await registerLocally();
+        return;
+      }
       await registerStudentRequest({
         fullName: form.fullName.trim(),
         email: form.email.trim(),
@@ -120,10 +178,40 @@ export default function StudentRegisterPage() {
         semester: Number(form.semester),
         registerNumber: form.registerNumber.trim(),
       });
-      setSuccess(true);
-      setTimeout(() => router.push("/login"), 1200);
+      // Students enter immediately — sign straight in.
+      try {
+        await loginRequest(form.email.trim(), form.password);
+        await refresh();
+        router.push("/student/dashboard");
+        return;
+      } catch {
+        setSuccess(true);
+        redirectTimer.current = setTimeout(() => router.push("/login"), 1200);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Registration failed. Please try again.");
+      // Server unavailable or rejected the department itself:
+      // register in this browser so the student can still enter.
+      if (
+        DEMO_MODE_ENABLED &&
+        shouldRegisterLocally({
+          department,
+          errorStatus: err instanceof ApiError ? err.status : null,
+          errorMessage: err instanceof Error ? err.message : null,
+        })
+      ) {
+        try {
+          await registerLocally();
+          return;
+        } catch (localErr) {
+          setError(
+            localErr instanceof DemoAccountError
+              ? localErr.message
+              : "Registration failed. Please try again."
+          );
+        }
+      } else {
+        setError(err instanceof ApiError ? err.message : "Registration failed. Please try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -132,20 +220,38 @@ export default function StudentRegisterPage() {
   return (
     <AuthLayout
       title="Student Registration"
-      subtitle="Create your EduGen AI student account"
+      subtitle="Create your account — you can enter immediately"
       wide
     >
       <div className="rounded-md border border-border bg-background p-7 shadow-[var(--shadow-raised)]">
         {success ? (
-          <p className="text-center text-sm text-success">
-            Registration successful. Redirecting to login...
+          <p role="status" className="text-center text-sm text-success">
+            Registration successful. Redirecting to sign in...
           </p>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+            {optionsError && (
+              <p role="alert" className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-foreground">
+                {optionsError}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsLoading(true);
+                    setOptionsError("");
+                    setOptionsReloadKey((key) => key + 1);
+                  }}
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Retry
+                </button>
+              </p>
+            )}
             <FormField label="Full Name" htmlFor="fullName">
               <input
                 id="fullName"
                 type="text"
+                autoComplete="name"
+                required
                 value={form.fullName}
                 onChange={(e) => updateFormField("fullName", e.target.value)}
                 className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
@@ -196,8 +302,6 @@ export default function StudentRegisterPage() {
               Show password
             </label>
 
-            {optionsError && <p className="text-sm text-danger">{optionsError}</p>}
-
             <div className="grid grid-cols-2 gap-4">
               <FormField label="Department" htmlFor="departmentId">
                 <select
@@ -242,7 +346,9 @@ export default function StudentRegisterPage() {
               <input
                 id="year"
                 type="number"
+                inputMode="numeric"
                 min={1}
+                max={10}
                 value={form.year}
                 onChange={(e) => updateFormField("year", e.target.value)}
                 className="w-full rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary sm:w-1/2"
@@ -278,7 +384,7 @@ export default function StudentRegisterPage() {
         <p className="mt-6 text-center text-sm text-muted">
           Already have an account?{" "}
           <Link href="/login" className="font-medium text-primary">
-            Login
+            Sign in
           </Link>
         </p>
       </div>

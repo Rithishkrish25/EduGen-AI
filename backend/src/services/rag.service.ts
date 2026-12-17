@@ -7,7 +7,7 @@ import {
   getRagCandidateChunks,
   QuestionPaperSourceMode,
 } from "./document.service";
-import { embedQuery } from "./embedding.service";
+import { embedQuery, EmbeddingUnavailableError } from "./embedding.service";
 
 export const INSUFFICIENT_CONTEXT_MESSAGE =
   "The uploaded materials do not contain enough information to answer this question.";
@@ -25,6 +25,46 @@ export const NOTES_MATERIAL_NOT_AVAILABLE_MESSAGE =
   "Approved notes material is not available for the required unit.";
 
 const EXCERPT_LENGTH = 240;
+
+/* -------------------------------------------------------------------------- */
+/* Keyword fallback (degraded mode when embeddings are unavailable)           */
+/* -------------------------------------------------------------------------- */
+
+const KEYWORD_STOP_WORDS = new Set([
+  "the", "a", "an", "and", "or", "of", "to", "in", "is", "are", "was",
+  "were", "what", "why", "how", "when", "where", "which", "who", "with",
+  "for", "on", "by", "at", "from", "as", "it", "its", "this", "that",
+  "explain", "describe", "define", "list", "give", "about",
+]);
+
+export function tokenizeForKeywordSearch(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 2 && !KEYWORD_STOP_WORDS.has(token));
+}
+
+/**
+ * Fraction of distinct query terms present in the chunk, weighted by
+ * term frequency (capped). Returns 0..1 so it can stand in for the
+ * cosine similarity score in degraded mode.
+ */
+export function keywordScore(queryText: string, content: string): number {
+  const queryTerms = [...new Set(tokenizeForKeywordSearch(queryText))];
+  if (queryTerms.length === 0) return 0;
+  const contentTokens = tokenizeForKeywordSearch(content);
+  if (contentTokens.length === 0) return 0;
+  const frequencies = new Map<string, number>();
+  for (const token of contentTokens) {
+    frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
+  }
+  let matched = 0;
+  for (const term of queryTerms) {
+    const count = frequencies.get(term) ?? 0;
+    if (count > 0) matched += Math.min(1, 0.6 + 0.2 * count);
+  }
+  return Math.min(1, matched / queryTerms.length);
+}
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                      */
@@ -131,8 +171,22 @@ export async function retrieveRelevantChunks(
   sourceMode: QuestionPaperSourceMode | null = null,
   options: RetrieveRelevantChunksOptions = {}
 ): Promise<ScoredChunk[]> {
-  const queryEmbedding =
-    await embedQuery(queryText);
+  // Degraded mode: if no embedding provider is usable (no Gemini key
+  // and no Ollama — the default on a fresh Vercel deploy), fall back
+  // to keyword scoring over the same candidate chunks instead of
+  // failing the request. Unit/document-type isolation below is
+  // identical in both modes.
+  let queryEmbedding: number[] | null = null;
+  try {
+    queryEmbedding = await embedQuery(queryText);
+  } catch (error) {
+    if (!(error instanceof EmbeddingUnavailableError)) {
+      throw error;
+    }
+    console.warn(
+      "RAG embeddings unavailable; using keyword retrieval fallback."
+    );
+  }
 
   /*
    * sourceMode = null
@@ -229,10 +283,17 @@ export async function retrieveRelevantChunks(
           chunk.content,
 
         similarity:
-          cosineSimilarity(
-            queryEmbedding,
-            chunk.embedding
-          ),
+          queryEmbedding &&
+          Array.isArray(chunk.embedding) &&
+          chunk.embedding.length > 0
+            ? cosineSimilarity(
+                queryEmbedding,
+                chunk.embedding
+              )
+            : keywordScore(
+                queryText,
+                chunk.content
+              ),
 
         unitId:
           getCandidateUnitId(
@@ -245,12 +306,16 @@ export async function retrieveRelevantChunks(
           a.similarity
       );
 
+  const minSimilarity = queryEmbedding
+    ? env.ragMinSimilarity
+    : 0.15;
+
   const strictMatches =
     scored
       .filter(
         (entry) =>
           entry.similarity >=
-          env.ragMinSimilarity
+          minSimilarity
       )
       .slice(
         0,
@@ -425,6 +490,42 @@ export function chunksToCitations(
 /* Grounded Q&A Prompt                                                        */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Honest degraded answer when chunks were retrieved but no AI text
+ * provider is available: quote the source excerpts instead of
+ * inventing an answer or erroring.
+ */
+function buildExtractiveAnswer(chunks: ScoredChunk[]): string {
+  const excerpts = chunks
+    .slice(0, 3)
+    .map((chunk, index) => {
+      const text =
+        chunk.content.length > 600
+          ? `${chunk.content.slice(0, 600)}...`
+          : chunk.content;
+      return `[${index + 1}] ${text}`;
+    })
+    .join("\n\n");
+  return (
+    "AI generation is not available on this deployment, so here are " +
+    "the most relevant excerpts from the approved materials:\n\n" +
+    excerpts
+  );
+}
+
+async function generateGroundedAnswer(
+  question: string,
+  chunks: ScoredChunk[]
+): Promise<string> {
+  try {
+    return await generateAiText(
+      buildGroundedPrompt(question, buildContextBlock(chunks))
+    );
+  } catch {
+    return buildExtractiveAnswer(chunks);
+  }
+}
+
 function buildGroundedPrompt(
   question: string,
   contextBlock: string
@@ -489,17 +590,10 @@ export async function queryRag(
     };
   }
 
-  const prompt =
-    buildGroundedPrompt(
-      question,
-      buildContextBlock(
-        chunks
-      )
-    );
-
   const answer =
-    await generateAiText(
-      prompt
+    await generateGroundedAnswer(
+      question,
+      chunks
     );
 
   return {
@@ -560,17 +654,10 @@ export async function queryUnitRag(
     };
   }
 
-  const prompt =
-    buildGroundedPrompt(
-      question,
-      buildContextBlock(
-        chunks
-      )
-    );
-
   const answer =
-    await generateAiText(
-      prompt
+    await generateGroundedAnswer(
+      question,
+      chunks
     );
 
   return {

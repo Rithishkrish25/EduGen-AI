@@ -6,6 +6,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import { ADMIN_LINKS } from "@/lib/adminNav";
 import RequireRole from "@/components/RequireRole";
 import StatCard from "@/components/StatCard";
+import AiUsagePanel from "@/components/AiUsagePanel";
 import {
   AiProviderHealth,
   ApiError,
@@ -236,6 +237,8 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         </div>
+
+        <AiUsagePanel />
 
         <div className="mt-8">
           <span className="section-label">Academic Management</span>

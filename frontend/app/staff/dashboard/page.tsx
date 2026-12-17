@@ -6,6 +6,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import { STAFF_LINKS } from "@/lib/staffNav";
 import RequireRole from "@/components/RequireRole";
 import StatCard from "@/components/StatCard";
+import { StaffSubmissionsSummary } from "@/components/ClassAssignmentWidgets";
 import { formatDate, formatDateTime } from "@/lib/format";
 import {
   ApiError,
@@ -104,6 +105,8 @@ export default function StaffDashboardPage() {
             </Link>
           </div>
         )}
+
+        <StaffSubmissionsSummary />
 
         <div className="mt-6 rounded-lg border border-border bg-background p-5">
           <h2 className="mb-4 text-base font-semibold text-foreground">Quick Actions</h2>

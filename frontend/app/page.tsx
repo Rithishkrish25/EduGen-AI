@@ -1,6 +1,7 @@
 import Link from "next/link";
 import HeroDepthVisual from "@/components/landing/HeroDepthVisual";
 import { getBackendHealth } from "@/lib/api";
+import { DEMO_MODE_ENABLED } from "@/lib/mode";
 
 async function isBackendConnected(): Promise<boolean> {
   try {
@@ -18,12 +19,16 @@ async function BackendStatus() {
     <span className="inline-flex items-center gap-2 text-xs text-navy-foreground/70">
       <span
         className={`h-1.5 w-1.5 rounded-full ${
-          connected ? "bg-emerald-400" : "bg-red-400"
+          connected ? "bg-emerald-400" : "bg-amber-300"
         }`}
       />
       {connected
-        ? "Platform services online"
-        : "Platform services unavailable"}
+        ? DEMO_MODE_ENABLED
+          ? "Live services connected · Demo Mode available"
+          : "Live services connected"
+        : DEMO_MODE_ENABLED
+          ? "Demo Mode available — explore with sample data"
+          : "Server waking up — please retry in a moment"}
     </span>
   );
 }
@@ -263,7 +268,7 @@ export default function LandingPage() {
         ========================================================== */}
         <section
           id="home"
-          className="relative isolate min-h-[650px] overflow-hidden border-b border-border bg-background"
+          className="relative isolate overflow-hidden border-b border-border bg-[#fbf7ec] xl:min-h-[650px]"
         >
           {/* Academic grid */}
           <div
@@ -301,8 +306,8 @@ export default function LandingPage() {
           <HeroDepthVisual />
 
           {/* Hero text */}
-          <div className="relative z-10 mx-auto flex min-h-[650px] max-w-7xl items-center px-6">
-            <div className="mx-auto flex max-w-3xl flex-col items-center py-20 text-center sm:py-28">
+          <div className="relative z-10 mx-auto flex max-w-7xl items-center px-5 sm:px-6 xl:min-h-[650px]">
+            <div className="mx-auto flex w-full max-w-3xl flex-col items-center py-16 text-center sm:py-24 xl:py-28">
               <span className="section-label">
                 Academic Intelligence Platform
               </span>
@@ -342,6 +347,37 @@ export default function LandingPage() {
                 >
                   Login to Portal
                 </Link>
+
+                {DEMO_MODE_ENABLED && (
+                  <Link
+                    href="/login"
+                    className="rounded-sm border border-accent/50 bg-accent/10 px-6 py-3 text-sm font-semibold text-primary shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-accent"
+                  >
+                    Try Demo — No Account Needed
+                  </Link>
+                )}
+              </div>
+
+              {/* Compact summary cards for smaller screens (full 3D cards are xl-only) */}
+              <div className="mt-10 grid w-full max-w-xl grid-cols-1 gap-3 text-left min-[480px]:grid-cols-3 xl:hidden">
+                {[
+                  ["Academic Readiness", "76%", "Subject setup in progress"],
+                  ["Assigned Quiz", "92%", "Assessment result"],
+                  ["AI Notes", "Unit 2", "Grounded in materials"],
+                ].map(([label, value, detail]) => (
+                  <div
+                    key={label}
+                    className="rounded-xl border border-border bg-background/95 p-4 shadow-sm"
+                  >
+                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-accent-hover">
+                      {label}
+                    </p>
+                    <p className="mt-1.5 text-xl font-bold text-primary">
+                      {value}
+                    </p>
+                    <p className="mt-0.5 text-xs text-muted">{detail}</p>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

@@ -345,13 +345,18 @@ export default function QuestionPaperDetailPage() {
   function unitLabel(unitId: string | null): string {
     if (!unitId) return "-";
     const unit = units.find((u) => u.id === unitId);
-    return unit ? `Unit ${unit.unit_number}` : "-";
+    if (unit) return `Unit ${unit.unit_number}`;
+    // Fallbacks: label keys ("Unit 3") or demo ids ("…-unit-3").
+    const match = unitId.match(/unit[- ]?(\d+)$/i);
+    return match ? `Unit ${match[1]}` : "-";
   }
 
   function coLabel(coId: string | null): string {
     if (!coId) return "No CO";
     const co = courseOutcomes.find((c) => c.id === coId);
-    return co ? co.co_code : "No CO";
+    if (co) return co.co_code;
+    const match = coId.match(/(?:^|-)co-?(\d+)$/i);
+    return match ? `CO${match[1]}` : "No CO";
   }
 
   function openEditDetails() {
@@ -1079,17 +1084,28 @@ export default function QuestionPaperDetailPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium uppercase tracking-wide text-muted">
-                    Difficulty (achieved)
+                    Difficulty (achieved / target)
                   </span>
                   {Object.entries(paper.validation_report.difficultyDistribution.achieved).map(
-                    ([key, value]) => (
-                      <span
-                        key={key}
-                        className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium capitalize text-foreground"
-                      >
-                        {key} {value}%
-                      </span>
-                    )
+                    ([key, value]) => {
+                      const target =
+                        paper.validation_report.difficultyDistribution.requested[key];
+                      const ok =
+                        target === undefined || Math.abs(value - target) <= 0.05;
+                      return (
+                        <span
+                          key={key}
+                          className={`rounded-full border px-2 py-0.5 text-xs font-medium capitalize ${
+                            ok
+                              ? "border-border bg-surface-muted text-foreground"
+                              : "border-warning/20 bg-warning/10 text-warning"
+                          }`}
+                        >
+                          {key} {value}%
+                          {target !== undefined ? ` / ${target}%` : ""}
+                        </span>
+                      );
+                    }
                   )}
                 </div>
               </div>
@@ -1149,6 +1165,86 @@ export default function QuestionPaperDetailPage() {
                       {coLabel(coId)}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {paper.validation_report.crossSetOverlap && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium uppercase tracking-wide text-muted">
+                    Cross-Set Overlap
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      paper.validation_report.crossSetOverlap.overlapCount === 0
+                        ? "bg-success/10 text-success"
+                        : "bg-danger/10 text-danger"
+                    }`}
+                    title={paper.validation_report.crossSetOverlap.message}
+                  >
+                    {paper.validation_report.crossSetOverlap.overlapCount} repeat(s)
+                    {paper.validation_report.crossSetOverlap.comparedSets.length > 1
+                      ? ` across ${paper.validation_report.crossSetOverlap.comparedSets.join(", ")}`
+                      : ""}
+                  </span>
+                  <span className="text-xs text-muted">
+                    {paper.validation_report.crossSetOverlap.message}
+                  </span>
+                </div>
+              )}
+
+              {paper.validation_report.subtopicCoverage && (
+                <div className="mt-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium uppercase tracking-wide text-muted">
+                      Subtopic Coverage
+                    </span>
+                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                      {paper.validation_report.subtopicCoverage.distinctSubtopics} subtopic(s)
+                    </span>
+                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                      {paper.validation_report.subtopicCoverage.distinctAngles} angle(s):{" "}
+                      {paper.validation_report.subtopicCoverage.anglesUsed.join(", ")}
+                    </span>
+                  </div>
+                  <div className="mt-2 overflow-x-auto rounded-md border border-border">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-surface-muted text-muted">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">Unit</th>
+                          <th className="px-3 py-2 font-medium">Subtopic</th>
+                          <th className="px-3 py-2 font-medium">CO</th>
+                          <th className="px-3 py-2 font-medium">Bloom</th>
+                          <th className="px-3 py-2 font-medium">Angle</th>
+                          <th className="px-3 py-2 font-medium">Questions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paper.validation_report.subtopicCoverage.matrix.map(
+                          (cell, index) => (
+                            <tr
+                              key={`${cell.unitId}-${cell.subtopic}-${cell.courseOutcomeId}-${cell.bloomLevel}-${cell.angle}-${index}`}
+                              className="border-t border-border"
+                            >
+                              <td className="px-3 py-2 text-foreground">
+                                {unitLabel(cell.unitId)}
+                              </td>
+                              <td className="px-3 py-2 text-foreground">{cell.subtopic}</td>
+                              <td className="px-3 py-2 text-foreground">
+                                {cell.courseOutcomeId ? coLabel(cell.courseOutcomeId) : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-foreground">
+                                {cell.bloomLevel ?? "—"}
+                              </td>
+                              <td className="px-3 py-2 capitalize text-foreground">
+                                {cell.angle}
+                              </td>
+                              <td className="px-3 py-2 text-foreground">{cell.count}</td>
+                            </tr>
+                          )
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 

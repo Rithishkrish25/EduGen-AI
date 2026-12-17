@@ -1156,3 +1156,561 @@ pages that previously duplicated their sidebar `links` array (now import
 No changes were made to authentication architecture, the document/RAG
 pipeline (only reused), the Question Paper module, Admin academic
 management, or PDF modules unrelated to quizzes.
+
+## 82. Production Deploy: Vercel (same project) + Neon (₹0)
+
+The Express backend runs as a Vercel serverless function **inside the
+existing frontend Vercel project** — no second project, no paid plan.
+
+How it is wired:
+
+- `frontend/api/index.ts` exports the Express app
+  (`backend/src/app.ts`) as a serverless function.
+- `frontend/vercel.json` rewrites `/api/(.*)` to that function,
+  installs backend dependencies (`npm --prefix ../backend ci`), and
+  sets a 60s function duration (Vercel Hobby maximum).
+- Local development is unchanged: `npm run dev` in `backend/`
+  (port 5000) and `npm run dev` in `frontend/` (port 3000).
+
+### 82.1 Vercel project settings (one-time)
+
+1. **Root Directory stays `frontend`** (unchanged).
+2. The deploy must include the sibling `backend/` directory:
+   - Git deploy: keep the repository root as the source and enable
+     "Include files outside the Root Directory in the Build Step"
+     (Project Settings → General), so `../backend` is present.
+   - Upload/CLI deploy: upload a payload containing both `frontend/`
+     and `backend/` side by side, with Root Directory = `frontend`.
+     Uploading only the contents of `frontend/` will fail, because
+     `frontend/api/index.ts` imports `../../backend/src/app`.
+3. Framework preset: Next.js (unchanged).
+
+Fallback if Vercel rejects imports outside the Root Directory in your
+setup: create a second (free) Vercel project with Root Directory =
+`backend`, move the entry to `backend/api/index.ts` importing
+`../src/app`, add a `backend/vercel.json` rewriting `/(.*)` to it,
+and set the frontend's `NEXT_PUBLIC_API_BASE_URL` to
+`https://<backend-project>.vercel.app/api`. The auth cookie already
+uses `SameSite=None; Secure`, so cross-origin login works.
+
+### 82.2 Environment variables
+
+Set in Vercel → Project Settings → Environment Variables (Production).
+Template: `backend/.env.example`. Never commit real values.
+
+Required (boot fails with a clear error naming any that are missing):
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Neon connection string, e.g. `postgresql://<user>:<password>@<host>/<db>?sslmode=require` (use the pooled `-pooler` host) |
+| `JWT_SECRET` | Long random secret (`openssl rand -hex 32`) |
+| `FRONTEND_URL` | `https://<your-app>.vercel.app` (comma-separate several origins if needed) |
+| `NEXT_PUBLIC_API_BASE_URL` | `/api` (same-origin; frontend build-time variable) |
+
+Optional (missing = that feature degrades, app still boots):
+
+| Variable | Effect when unset |
+|---|---|
+| `GEMINI_API_KEY` | No Gemini. With no Ollama either, AI generation returns an honest 503 and Ask AI falls back to keyword retrieval + source excerpts. |
+| `GEMINI_MODEL`, `GEMINI_EMBED_MODEL`, `GEMINI_TIMEOUT_MS` | Defaults: `gemini-2.5-flash-lite` (changed from `gemini-3.6-flash`, see section 85), `gemini-embedding-001`, `30000`. |
+| `AI_PROVIDER` / `AI_PROVIDER_ORDER` | Router order; default `groq,gemini,openrouter,cloudflare,keyword`. See section 85. |
+| `EMBEDDING_PROVIDER` | `auto` (default: Gemini if key set, else Ollama), `gemini`, or `ollama`. Do not switch on an existing dataset without re-embedding documents. |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_TIMEOUT_MS` | Local dev only. In production, unset `OLLAMA_BASE_URL` means Ollama is skipped entirely (there is none on Vercel). |
+| `BLOB_READ_WRITE_TOKEN` | Uploads stay on local disk — on Vercel that is ephemeral `/tmp`, so document files will not survive. Create a **private** Vercel Blob store (Storage tab) and set its token for durable uploads. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Email features (password reset / notifications) disabled. |
+| `DB_POOL_MAX` | Postgres connections per function instance. Default `3` (serverless-safe for Neon). |
+| `SEED_ADMIN_PASSWORD`, `SEED_STAFF_PASSWORD`, `SEED_STUDENT_PASSWORD` | Only needed where you run `npm run seed` against production; required there (no dev defaults in production). |
+
+### 82.3 Neon database: migrate + seed (run locally/CI, not on Vercel)
+
+```bash
+cd backend
+npm ci
+# Point DATABASE_URL at Neon for these two commands only, e.g.:
+#   DATABASE_URL='postgresql://...neon.tech/...?sslmode=require' npm run migrate
+npm run migrate   # database/*.sql in order, then backend/migrations/*.sql
+SEED_ADMIN_PASSWORD='<strong>' SEED_STAFF_PASSWORD='<strong>' \
+SEED_STUDENT_PASSWORD='<strong>' npm run seed
+```
+
+- `npm run migrate` is idempotent (tracked in `schema_migrations`),
+  transactional per file, advisory-locked, and SSL-aware for Neon.
+  Re-running it is safe.
+- `npm run seed` is idempotent (upserts). It creates departments
+  (AIDS/CSE/IT), the current academic year, semesters 1–8, three demo
+  subjects with 5 units each, and demo accounts
+  `admin@edugen.demo`, `staff@edugen.demo`, `student@edugen.demo`
+  (override with `SEED_*_EMAIL`). Re-running resets the demo
+  passwords to the `SEED_*_PASSWORD` values.
+- Development-only default passwords (when `SEED_*_PASSWORD` is unset
+  and `NODE_ENV` is not `production`): admin `Admin@12345`, staff
+  `Staff@12345`, student `Student@12345`. Never use these live.
+
+### 82.4 Verify after deploy
+
+```bash
+curl https://<your-app>.vercel.app/api/health
+# {"success":true,"status":"ok"|"degraded","database":"up",
+#  "ai":{...configured flags...},"storage":"vercel-blob"|"local-disk",...}
+curl 'https://<your-app>.vercel.app/api/health?deep=1'  # also probes Gemini (uses quota)
+```
+
+`status: "degraded"` with HTTP 200 means the database is up but AI or
+durable storage is not configured. HTTP 503 / `database: "down"`
+means `DATABASE_URL` is wrong or Neon is unreachable. The health
+response never contains secrets or connection strings.
+
+### 82.5 Known limits of the serverless setup
+
+- Function duration is capped at 60s (Hobby). Very large document
+  processing or slow AI generation can time out; keep uploads modest.
+- Without `BLOB_READ_WRITE_TOKEN`, uploaded files live in ephemeral
+  `/tmp`: processing works within the upload request, but later
+  downloads/reprocessing may 404. With the token, uploads are mirrored
+  to private Blob storage; switching document download/reprocess/delete
+  reads to Blob (persisting the storage key instead of a local path)
+  is a documented follow-up in `backend/src/services/storage.service.ts`.
+- Embeddings: Gemini and Ollama vectors are both 768-dimensional but
+  different vector spaces. Pick one provider per dataset; switching
+  requires re-embedding. With no embedding provider, RAG uses keyword
+  retrieval over approved chunks (same unit/type isolation).
+
+## 83. Canvas Bundle: Announcements, Comments, Bulk Download, Calendar, Reminders
+
+Backend for the Canvas-style bundle on top of class assignments
+(section/migration 023). **Apply `database/024_announcements_comments.sql`
+before deploying this backend** — the roster/duplicate queries and the
+new tables depend on it. The migration is idempotent
+(`IF NOT EXISTS` throughout).
+
+New tables: `announcements`, `announcement_reads` (unique
+announcement+user), `class_assignment_comments` (private
+staff↔student thread per assignment+student),
+`class_assignment_reminders` (unique assignment+student+window), plus
+`class_assignment_submissions.file_hash` (SHA-256 of the uploaded
+file, computed on submit; NULL for older rows, which fall back to
+file_name+file_size for duplicate detection).
+
+Endpoints (staff = staff/admin session, student = student session;
+non-owners and ineligible students get 404):
+
+- `POST/GET /api/staff/announcements`,
+  `PATCH/DELETE /api/staff/announcements/:id` — own announcements
+  only; create only for an assigned subject; publishing notifies
+  eligible students. Pinned first, then newest.
+- `GET /api/student/announcements` (published, eligible subjects,
+  `isRead` per student), `POST /api/student/announcements/:id/read`
+  (idempotent).
+- `GET/POST /api/student/class-assignments/:id/comments` (own thread;
+  body 1–2000 chars; notifies the assignment's staff) and
+  `GET/POST /api/staff/class-assignments/:id/students/:studentId/comments`
+  (assignment owner/admin; notifies the student). Staff roster entries
+  carry `commentCount` and `possibleDuplicate`; student
+  `mySubmission` carries `possibleDuplicate`.
+- `GET /api/staff/class-assignments/:id/submissions/download-all` —
+  ZIP (adm-zip) of all submission files named
+  `<registerNumber>_<studentName>_<fileName>` plus `_manifest.csv`;
+  404 when there are no submissions. Files that cannot be read from
+  storage are skipped and flagged `included_in_zip=false` in the
+  manifest instead of failing the download.
+- `GET /api/student/calendar?from=&to=` and
+  `GET /api/staff/calendar?from=&to=` — `{ events: [...] }` merging
+  assignment deadlines, online classes (`class_date`+`start_time`
+  read as IST) and quizzes (`start_at`/`end_at`, falling back to
+  publish time). Default range: current month ± one month.
+- `POST /api/staff/class-assignments/reminders/run` — runs
+  `sendDueDeadlineReminders()` (exported from
+  `backend/src/services/canvasBundle.service.ts`) and returns counts.
+  Published assignments due in (2h, 24h] get the 24h reminder, due in
+  (0, 2h] the 2h reminder; only eligible not-submitted students are
+  notified, idempotently via `class_assignment_reminders`.
+
+Cron: there is no in-process scheduler (serverless deploy). Call the
+reminders endpoint (or the exported service function from a worker /
+Vercel Cron route) every 15–30 minutes from an external scheduler.
+Running it more often is harmless (dedupe table); running it less
+often than every 2 hours can skip the 2h window.
+
+## 84. Phase-2 LMS: Attendance, Gradebook, Resources, Discussions, Rubrics
+
+Backend for the Phase-2 LMS bundle. **Apply
+`database/025_phase2_lms.sql` before deploying this backend** —
+class-assignment queries now select the rubric columns. The
+migration is idempotent (`IF NOT EXISTS` throughout) and adds
+`attendance_records` (unique subject+student+date),
+`subject_resources`, `discussion_threads`, `discussion_replies`
+(cascade with thread), `class_assignments.rubric` (JSONB) and
+`class_assignment_submissions.rubric_scores` (JSONB).
+
+Ownership/eligibility mirror sections 23/83: staff must be actively
+assigned to the subject (admin any subject), students match by
+department + semester; non-owners and ineligible students get 404.
+Envelope is `{ success: true, ... }` as elsewhere.
+
+Decisions: attendance percentage counts **present + late as
+attended** (1 decimal, 0 when no records); gradebook/grades totals
+count **graded items only**; quiz score is the **best submitted
+attempt** (score = correct count, max = `total_questions`, staff
+quizzes published/closed only — student self-generated quizzes never
+count); GPA = `min(10, percentage / 10)` at 2 decimals;
+`classAverage` is the mean of per-student percentages for students
+with at least one graded item. Locked discussion threads reject
+student replies (400) but staff may still reply (moderation/closing
+answer). New threads/replies do **not** send notifications yet.
+
+Endpoints:
+
+- `GET /api/staff/attendance?subjectId=&date=YYYY-MM-DD` (date
+  optional, defaults to today Asia/Kolkata) →
+  `{ subject: {id, code, name}, date, roster: [{studentId,
+  studentName, registerNumber, status|null}], summary: {present,
+  absent, late, total, marked} }`;
+  `POST /api/staff/attendance {subjectId, date, records:
+  [{studentId, status}]}` upserts (eligible students only) and
+  returns the same shape.
+- `GET /api/student/attendance` → `{ subjects: [{subjectId,
+  subjectCode, subjectName, present, absent, late, total,
+  percentage}], history: [{date, subjectCode, subjectName, status}]
+  (newest first, latest 500), overall: {percentage, total} }`.
+- `GET /api/staff/gradebook?subjectId=` → `{ subject, columns:
+  [{id, type: assignment|quiz, title, maxMarks}], rows: [{studentId,
+  studentName, registerNumber, scores: {[columnId]: number|null},
+  total, maxTotal, percentage}], classAverage }` (published
+  assignments + published/closed staff quizzes).
+- `GET /api/student/grades` → `{ subjects: [{subjectId, subjectCode,
+  subjectName, items: [{id, type, title, marks, maxMarks, gradedAt}],
+  total, maxTotal, percentage}], overall: {total, maxTotal,
+  percentage, gpa} }`.
+- Resources: `POST /api/staff/resources` multipart (`file` +
+  `subjectId`, `title`, `description`) **or** JSON `{subjectId,
+  title, description, url}` for a link. Files reuse the class
+  assignment rules (pdf/ppt/image, extension+mime must match, 20 MB,
+  `storage.service`). `GET /api/staff/resources?subjectId=` (all own
+  subjects when omitted), `DELETE /api/staff/resources/:id` (creator
+  or admin), `GET /api/staff/resources/:id/download` (staff assigned
+  to the subject); `GET /api/student/resources?subjectId=` and
+  `GET /api/student/resources/:id/download` (eligible subjects).
+  Resource shape: `{id, subjectId, subjectCode, subjectName,
+  staffName, title, description, resourceType: pdf|ppt|image|link,
+  url, fileName, fileSize, createdAt}`. Downloading a link resource
+  returns 400 naming the URL (also present in list responses).
+- Discussions: `GET /api/staff/discussions?subjectId=` /
+  `GET /api/student/discussions?subjectId=` → `{ threads: [...] }`
+  pinned first, then most recently active; thread shape `{id,
+  subjectId, subjectCode, subjectName, authorId, authorName,
+  authorRole, title, body, isPinned, isLocked, replyCount, createdAt,
+  updatedAt}`. `POST` both `{subjectId, title, body}` → `{ thread }`
+  (201). `GET /api/{staff|student}/discussions/:id` →
+  `{ thread, replies: [{id, authorId, authorName, authorRole, body,
+  createdAt}] }`. `POST /api/{role}/discussions/:id/replies {body}`
+  → `{ reply }` (201). `PATCH /api/staff/discussions/:id
+  {isPinned, isLocked}` (staff assigned to the subject).
+  `DELETE /api/{role}/discussions/:id` (author, or staff assigned to
+  the subject) and `DELETE /api/{role}/discussions/:id/replies/:replyId`
+  (reply author, or staff). Title ≤ 255 chars, body 1–5000 chars.
+- Rubrics (backward compatible): class assignment create/update
+  accept optional `rubric: [{criterion, points}]` — criterion
+  non-empty, points > 0, **points must sum exactly to maxMarks**
+  (clear 400 otherwise); ids are generated (provided ids are kept on
+  update). `rubric: null` / `[]` clears it; changing `maxMarks` on a
+  rubric assignment without an updated rubric is a 400. Assignment
+  responses include `rubric` (`[]` when none). The grade endpoint
+  accepts optional `rubricScores: [{criterionId|criterion, score}]` —
+  every criterion must be scored once, `0 ≤ score ≤ points`, and
+  marks = sum of scores (plain `marks` sent alongside is ignored);
+  plain-marks grading still works and clears stored rubric scores.
+  Submission responses (including staff roster entries) include
+  `rubricScores` (`[]` when none). Resubmitting clears rubric scores
+  with the rest of the grade.
+
+Files: `database/025_phase2_lms.sql`,
+`backend/src/utils/phase2Lms.ts` (pure helpers),
+`backend/src/services/phase2Lms.service.ts`,
+`backend/src/controllers/phase2Lms.controller.ts`,
+`backend/src/routes/phase2Lms.routes.ts` (mounted in
+`backend/src/app.ts`), rubric wiring in
+`backend/src/services/classAssignment.service.ts`, tests in
+`backend/tests/phase2Lms.test.ts`.
+
+## 85. Multi-Provider Free AI Router (Groq / Gemini / OpenRouter / Cloudflare)
+
+All AI text generation — Ask AI (RAG), notes, important questions,
+quiz, question bank, question-paper generation, answer key,
+assignments, study planner — goes through one entry point,
+`generateAiText()` in `backend/src/services/aiProvider.service.ts`.
+That function is now a **router over free providers**, so every
+feature above gets the fallback behaviour with no caller changes.
+
+### 85.1 How routing works
+
+- Order: `AI_PROVIDER_ORDER` (comma-separated). Default:
+  `groq,gemini,openrouter,cloudflare,keyword`.
+- Unconfigured providers (no key) are **skipped**, never probed.
+- Any failure — HTTP 429 / quota exhausted, 5xx, timeout
+  (`AI_TIMEOUT_MS`, default 30000, via `AbortController`), bad key,
+  unknown model, empty response — moves to the **next** provider.
+  API keys/tokens are stripped from every log line and error message.
+- `keyword` last is the terminal extractive fallback, not a model:
+  the router reports AI unavailable (503), Ask AI then quotes the
+  most relevant source excerpts (existing RAG keyword behaviour),
+  and JSON-expecting features (notes, question paper, ...) show a
+  clear "AI unavailable" instead of fabricated content. Always put
+  `keyword` last; providers after it are not tried.
+- Legacy `AI_PROVIDER=gemini|ollama` still means that single
+  provider only; `AI_PROVIDER_ORDER` wins when both are set. When
+  `OLLAMA_BASE_URL` is set explicitly (local dev), `ollama` joins
+  the default order just before `keyword`; a clean production env
+  keeps the default order exactly.
+- Responses are cached in memory per process (per warm serverless
+  instance): key = hash of trimmed prompt + provider/model list +
+  generation parameters, TTL `AI_CACHE_TTL_MS` (default 600000 =
+  10 min, `0` disables), max `AI_CACHE_MAX_ENTRIES` (default 200,
+  LRU). Failures are never cached. Identical prompts inside the TTL
+  spend no free-tier quota twice.
+- Prompts/context are trimmed to `AI_MAX_PROMPT_CHARS` (default
+  48000) keeping head (instructions) + tail (usually the question)
+  with a visible trim marker, so one huge document cannot blow a
+  free-tier tokens-per-minute limit on every provider.
+- Embeddings are **not** routed: they still use Gemini or Ollama
+  only (`EMBEDDING_PROVIDER`, section 82.2). Without an embedding
+  provider, RAG retrieval itself falls back to keyword scoring.
+- Health: `GET /api/health` → `ai.providerOrder`, `ai.providers`
+  (each provider's `configured` boolean + model name) and `ai.cache`;
+  `GET /api/ai/health` returns the same fields. No keys, tokens, or
+  Cloudflare account id are ever included, and Groq/OpenRouter/
+  Cloudflare are never probed (health checks spend no quota;
+  `?deep=1` still probes Gemini only).
+
+### 85.2 Get the free keys (step by step, ₹0)
+
+You only need **one** key to start; each extra key is another
+fallback when a free limit is hit. Never commit real keys — set
+them in `backend/.env` locally and in Vercel → Project Settings →
+Environment Variables for production, then redeploy/restart.
+
+**Groq (recommended first — fast, generous free tier)**
+
+1. Open https://console.groq.com and sign in (Google/GitHub/email).
+2. Left menu → **API Keys** → **Create API Key**, name it e.g.
+   `edugen`, copy the key (shown once).
+3. Set `GROQ_API_KEY=<key>`. Optional `GROQ_MODEL`
+   (default `openai/gpt-oss-120b`).
+
+**Gemini**
+
+1. Open https://aistudio.google.com → **Get API key** → create a
+   key in a Google Cloud project.
+2. Set `GEMINI_API_KEY=<key>`. Optional `GEMINI_MODEL`
+   (default `gemini-2.5-flash-lite` — changed from the previous
+   `gemini-3.6-flash` default because Flash-Lite has the friendliest
+   free quota for a fallback router; deployments that set
+   `GEMINI_MODEL` explicitly are unaffected, and setting
+   `GEMINI_MODEL=gemini-3.6-flash` restores the old model).
+
+**OpenRouter**
+
+1. Open https://openrouter.ai/keys and sign in.
+2. **Create Key**, copy it, set `OPENROUTER_API_KEY=<key>`.
+3. Optional `OPENROUTER_MODEL` (default `openrouter/free`, which
+   routes to whichever free model is currently available).
+   `OPENROUTER_HTTP_REFERER` / `OPENROUTER_X_TITLE` are optional
+   attribution headers (defaults: `FRONTEND_URL`, `EduGen AI`).
+
+**Cloudflare Workers AI (optional)**
+
+1. Open https://dash.cloudflare.com → **Workers AI** (note your
+   **Account ID** on the dashboard overview / Workers AI page).
+2. **My Profile → API Tokens → Create Token** with the **Workers
+   AI** permission (or the "Workers AI" template if offered).
+3. Set `CLOUDFLARE_ACCOUNT_ID=<account id>` and
+   `CLOUDFLARE_API_TOKEN=<token>` (both required). Optional
+   `CLOUDFLARE_AI_MODEL`
+   (default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`).
+
+### 85.3 Order examples
+
+```bash
+# Default (no AI_PROVIDER_ORDER needed):
+# groq,gemini,openrouter,cloudflare,keyword
+AI_PROVIDER_ORDER=gemini,groq,keyword        # Gemini first
+AI_PROVIDER_ORDER=groq,openrouter,keyword    # no Gemini at all
+AI_PROVIDER_ORDER=cloudflare,groq,keyword    # Cloudflare first
+AI_PROVIDER_ORDER=ollama,keyword             # local Ollama only
+```
+
+Unknown names are ignored, duplicates dropped, and an order with no
+valid name falls back to the default. Aliases: `google`=gemini,
+`cf`/`workers-ai`=cloudflare, `extractive`=keyword.
+
+### 85.4 Free-tier limits — honest notes
+
+Free tiers change without notice; treat these as "check the
+provider's pricing/limits page", not guarantees:
+
+- **Groq free**: per-model requests/day and tokens/minute caps
+  (the 120b model is more limited than smaller ones). 429s are
+  normal at college-demo scale — that is exactly what the router
+  fallback is for. If 429s are frequent, set a smaller
+  `GROQ_MODEL` from the Groq console model list.
+- **Gemini free (AI Studio)**: requests/day and tokens/minute caps,
+  much higher on Flash-Lite than on larger Flash/Pro models.
+  Note Gemini is also the embedding provider, so generation and
+  document embedding share the same key's quota.
+- **OpenRouter free**: `openrouter/free` and `:free` models have
+  low daily request caps (higher after a small one-time credit
+  purchase — not required, and do not pay just for this), and the
+  actual model behind `openrouter/free` can change, so answer
+  quality/format varies more than the named providers.
+- **Cloudflare Workers AI free**: a daily neuron allowance on the
+  free plan; a 70B model burns it far faster than a small model.
+  Set a smaller `CLOUDFLARE_AI_MODEL` if it exhausts daily.
+- **All providers**: free tiers may use prompts for service
+  improvement per their terms — do not send sensitive personal
+  data in prompts. Latency adds up across fallbacks: worst case is
+  roughly `AI_TIMEOUT_MS` × number of configured providers, which
+  can exceed the 60s Vercel Hobby function cap (section 82.5);
+  keep only providers you actually have keys for, and lower
+  `AI_TIMEOUT_MS` (e.g. 20000) if timeouts stack up.
+- The cache is per-process only: it does not survive restarts or
+  share across serverless instances, and identical prompts return
+  the identical answer inside the TTL by design.
+
+### 85.5 Verify
+
+```bash
+cd backend && npm test   # includes tests/aiRouter.test.ts (mocked fetch)
+curl https://<your-app>.vercel.app/api/health
+# ai.providerOrder + ai.providers[{provider,configured,model}]
+# show exactly which free providers are live — no secrets.
+```
+
+## 86. Free-Quota Question Generation: Bank Reuse, Sets A/B/C, Fair-Use Queue
+
+College-scale question-paper generation on free AI quotas (section 85
+router) works by spending AI calls only on what the shared question
+bank cannot already supply.
+
+### 86.1 How it works
+
+1. **Bank-first reuse** (`services/questionBankReuse.service.ts`,
+   wired into `fillSlotsForSet`): before any AI call, each slot
+   (subject + unit + CO + Bloom + difficulty + marks) is matched
+   against reusable bank questions — approved rows **plus** active
+   AI-generated rows. (Previously generated rows were saved
+   unapproved and reuse required approval, so they were almost never
+   reused: that was the main quota leak.) Manual unapproved questions
+   are never reused. Explicit per-unit `question_bank` source stays
+   strict as before. Kill switches: `AI_BANK_REUSE=off` (no reuse),
+   `AI_BANK_REUSE_UNAPPROVED_AI=off` (approved only). Generated
+   questions are still saved to the bank with full
+   subject/unit/topic/CO/Bloom/difficulty/marks tags, so the bank
+   grows with every paper. Migration `026_question_bank_reuse.sql`
+   adds `normalized_hash` + `generation_model` + a reuse lookup index
+   (backward compatible; the backend probes for the column, so code
+   can deploy before the migration runs).
+2. **Sets A/B/C**: sets share the used-id/used-text exclusion sets, so
+   they are disjoint while the pool lasts; least-used questions are
+   picked first (rotation) with a per-set seeded shuffle inside the
+   least-used band, so sets draw differently from the same pool.
+   Exact total marks are untouched — reuse fills the same slots the
+   marks allocation (`utils/questionPaperMarks.ts`) produced; only
+   the missing count per criteria group is generated.
+3. **Batch prompts**: missing slots are grouped by
+   unit/source/difficulty/Bloom/marks/CO/type and generated in ONE
+   structured-JSON call per group (existing prompt), now through
+   `generateBatchQuestionTexts`: validate+repair JSON parsing
+   (fences, trailing commas, object/array/legacy lines),
+   token-Jaccard dedupe (threshold 0.78) against used/bank texts,
+   timeout (`AI_GEN_TIMEOUT_MS`, default 60s) and retry only on
+   429/5xx (`AI_GEN_MAX_RETRIES`, default 1 — the router already
+   falls back across providers). The router response cache is
+   bypassed for these calls (`cache: false`) because this layer's
+   own cache decides reuse.
+4. **Criteria cache**: batch candidates are cached (default 6h,
+   `AI_GEN_CACHE_TTL_MS`, 0 = off) keyed by
+   subject/unit/CO/Bloom/difficulty/marks/type/source-mode. A warm
+   cache with enough non-excluded candidates costs **zero** provider
+   calls; exclusions are applied at read time, so one cached batch
+   serves different sets/counts.
+5. **Fair-use queue** (`services/generationQueue.service.ts`, wired
+   into `POST /api/staff/question-papers/generate`): at most
+   `AI_GEN_CONCURRENCY` (default 2) generation jobs run at once,
+   `AI_GEN_MAX_QUEUE` (default 20) may wait, one running job per
+   user is preferred when picking the next job, and per-user caps
+   (`AI_GEN_PER_USER_HOURLY` default 10, `AI_GEN_PER_USER_DAILY`
+   default 40) stop one user burning the shared quota. Over-cap
+   requests get HTTP 429 with `retryAfterMinutes` + `queuePosition`
+   and a plain "try again in about X minute(s)" message. The 201
+   response includes `generation: { jobId, status, bankReused,
+   aiGenerated, aiCalls, cacheHits }`, and
+   `GET /api/staff/question-papers/generation-status/:jobId` reports
+   queued/running/done/failed with queue position and ETA (own jobs
+   only; admins any).
+6. **Admin usage**: `GET /api/admin/ai-usage` (panel on the admin
+   dashboard, demo mock included) returns AI calls today per
+   provider (generation-layer estimate), cache hit rate, bank size /
+   reusable count / total reuses (from DB), bank reuse rate, queue
+   length, top users today, plus router provider/cache status.
+
+### 86.2 Honest capacity estimate (sets/day)
+
+Assumptions — **approximate free-tier limits, verify against each
+provider's current pricing page before relying on them; they change
+without notice**:
+
+- Groq free, Llama 3.3 70B: roughly 30 req/min, ~1,000 req/day,
+  ~12k tokens/min, ~100k tokens/day. Smaller Groq models (8B) allow
+  roughly 5x the daily tokens. Gemini Flash free: a few hundred to
+  ~1,000 req/day depending on model. OpenRouter `:free`: tens of
+  req/day without credits. Cloudflare Workers AI free: a daily
+  neuron allowance that a 70B model burns quickly.
+- One batch call carries RAG context + instructions + output:
+  assume ~3,500 tokens/call. **Token limits bind long before
+  request limits** on free tiers.
+- One cold 50-mark set (~15 questions) needs ~4–6 batch calls
+  (criteria groups); use 5. A warm set at 70% bank reuse needs
+  ~1.5 calls on average; at 90% reuse ~0.5 (occasional top-ups).
+
+| Scenario (per day) | Usable calls | Cold sets | Warm sets (70% reuse) | Warm sets (90% reuse) |
+|---|---|---|---|---|
+| Groq 70B only (~100k tok) | ~28 | ~5 | ~18 | ~56 |
+| Groq 8B-class (~500k tok) | ~142 | ~28 | ~94 | ~284 |
+| Groq 8B + Gemini Flash + OpenRouter/Cloudflare top-ups | ~250–400 | ~50–80 | ~165–265 | ~500+ |
+
+So: one 70B free key alone sustains a department's daily papers
+once the bank is warm, but **not** a whole-college exam-week spike
+of cold subjects. The bank is the multiplier: the first paper for a
+subject is the expensive one; Sets B/C and next semester's papers
+for the same subject are mostly reuse. `estimateFreeQuotaCapacity`
+in `utils/freeQuotaGeneration.ts` reproduces this maths; plug in
+current provider numbers before quoting capacity to anyone.
+
+### 86.3 Limits (read before scaling claims)
+
+- Queue, caps, cache and counters are **in-memory per process**:
+  they reset on restart/redeploy, and on serverless/multi-instance
+  deployments each instance has its own queue, so effective
+  concurrency/caps multiply by instance count. This is a soft
+  fair-use guard, not a hard guarantee. A hard version needs a
+  shared store (Redis or Postgres advisory locks + a jobs table).
+- Generation is still synchronous HTTP: a queued job holds its
+  request open. On Vercel Hobby the ~60s function cap (82.5) can
+  kill long queues — keep concurrency/queue small there, or move
+  generation to a background worker before college-wide rollout.
+- Reused AI-generated questions were not human-approved. Staff
+  should still review papers before approval (existing flow);
+  approving good bank questions and deactivating bad ones directly
+  improves reuse quality. `AI_BANK_REUSE_UNAPPROVED_AI=off` trades
+  quota for strictness.
+- Provider split in admin usage is labelled `router` (the router
+  does not report which provider answered); treat per-provider
+  numbers as estimates, bank stats as exact.
+
+### 86.4 Verify
+
+```bash
+cd backend && npm test   # includes tests/freeQuotaGeneration.test.ts
+# Admin: GET /api/admin/ai-usage  (dashboard panel shows the same)
+# Generate a paper twice for one subject: the second response's
+# generation.bankReused should rise and aiCalls should fall.
+```

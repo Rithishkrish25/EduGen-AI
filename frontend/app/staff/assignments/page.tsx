@@ -84,8 +84,6 @@ export default function AssignmentsListPage() {
   // Load assignments whenever filters or page change
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
 
     listAssignments({
       subjectId: filterSubjectId || undefined,
@@ -110,8 +108,16 @@ export default function AssignmentsListPage() {
   }, [page, filterSubjectId, filterStatus]);
 
   function applyFilter<T>(setter: (v: T) => void, value: T) {
+    setLoading(true);
+    setError("");
     setPage(1);
     setter(value);
+  }
+
+  function handlePageChange(nextPage: number) {
+    setLoading(true);
+    setError("");
+    setPage(nextPage);
   }
 
   function subjectLabel(subjectId: string): string {
@@ -320,7 +326,7 @@ export default function AssignmentsListPage() {
           </table>
         </div>
 
-        <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        <Pagination page={page} totalPages={totalPages} onPageChange={handlePageChange} />
       </DashboardLayout>
     </RequireRole>
   );

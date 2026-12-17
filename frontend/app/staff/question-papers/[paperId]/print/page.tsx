@@ -644,9 +644,6 @@ export default function QuestionPaperPrintPage() {
   const isInstitutionalRegulation =
     regulationInfo !== null;
 
-  const isRegulation2021 =
-    regulationInfo?.regulation === "2021";
-
   const isRegulation2025 =
     regulationInfo?.regulation === "2025";
 
