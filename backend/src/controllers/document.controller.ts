@@ -19,7 +19,12 @@ import { getSubjectForStudent, getSubjectRawById } from "../services/subject.ser
 import { getStudentContext } from "../services/studentAccess.service";
 import { runDocumentUpload } from "../middleware/upload.middleware";
 import { handleKnownError, ConflictError } from "../utils/errors";
-import { deleteStoredFile, resolveStoragePath } from "../utils/storage";
+import { resolveStoragePath } from "../utils/storage";
+import {
+  deleteStoredFileByKey,
+  FILE_MISSING_MESSAGE,
+  readStoredFile,
+} from "../services/storage.service";
 import {
   isBoolean,
   isUuid,
@@ -82,7 +87,7 @@ export async function uploadDocumentHandler(
     }
 
     if (file.size === 0) {
-      await deleteStoredFile(resolveStoragePath(file.filename));
+      await deleteStoredFileByKey(file.filename).catch(() => undefined);
       res.status(400).json({ success: false, message: "The uploaded file is empty" });
       return;
     }
@@ -90,7 +95,7 @@ export async function uploadDocumentHandler(
     const { documentType, unitId } = req.body ?? {};
 
     if (!isValidDocumentType(documentType)) {
-      await deleteStoredFile(resolveStoragePath(file.filename));
+      await deleteStoredFileByKey(file.filename).catch(() => undefined);
       res.status(400).json({ success: false, message: "A valid document type is required" });
       return;
     }
@@ -99,7 +104,7 @@ export async function uploadDocumentHandler(
     if (isUuid(unitId)) {
       const unit = await getUnitById(unitId);
       if (!unit || unit.subject_id !== subjectId) {
-        await deleteStoredFile(resolveStoragePath(file.filename));
+        await deleteStoredFileByKey(file.filename).catch(() => undefined);
         res.status(400).json({ success: false, message: "Unit does not belong to this subject" });
         return;
       }
@@ -263,11 +268,10 @@ export async function deleteDocumentHandler(
 
     await deleteDocument(documentId);
 
-    try {
-      await deleteStoredFile(document.storage_path);
-    } catch {
-      // Physical file cleanup is best-effort; the database record is already removed.
-    }
+    // Removes bytes from PostgreSQL + Blob + local copy (best-effort).
+    await deleteStoredFileByKey(document.stored_file_name).catch(
+      () => undefined
+    );
 
     await recordAudit({
       actorUserId: req.user!.id,
@@ -327,11 +331,22 @@ export async function downloadDocumentHandler(
       }
     }
 
-    res.download(document.storage_path, document.original_file_name, (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).json({ success: false, message: "File not found" });
-      }
-    });
+    let body: Buffer;
+    try {
+      body = await readStoredFile(document.stored_file_name);
+    } catch {
+      res.status(404).json({ success: false, message: FILE_MISSING_MESSAGE });
+      return;
+    }
+    const safeName =
+      document.original_file_name.replace(/["\r\n]/g, "_") || "document";
+    res.setHeader("Content-Type", document.mime_type);
+    res.setHeader("Content-Length", body.length);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(document.original_file_name)}`
+    );
+    res.send(body);
   } catch (error) {
     handleKnownError(error, res, next);
   }

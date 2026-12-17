@@ -249,6 +249,9 @@ export default function QuestionPaperDetailPage() {
   const [sections, setSections] = useState<QuestionPaperSection[]>([]);
   const [questions, setQuestions] = useState<QuestionPaperQuestion[]>([]);
   const [answerKeys, setAnswerKeys] = useState<AnswerKey[]>([]);
+  const [siblingSets, setSiblingSets] = useState<
+    Array<{ id: string; set_name: string; status: string; maximum_marks: number }>
+  >([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [courseOutcomes, setCourseOutcomes] = useState<CourseOutcome[]>([]);
 
@@ -299,6 +302,7 @@ export default function QuestionPaperDetailPage() {
         setSections(result.sections);
         setQuestions(result.questions);
         setAnswerKeys(result.answerKeys);
+        setSiblingSets(result.siblingSets ?? []);
 
         const [unitsResult, coResult] = await Promise.all([
           listUnits(result.paper.subject_id),
@@ -873,6 +877,26 @@ export default function QuestionPaperDetailPage() {
                       </span>
                     )}
                   </div>
+                  {siblingSets.length > 1 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-muted">
+                        {siblingSets.length} sets generated:
+                      </span>
+                      {siblingSets.map((set) => (
+                        <Link
+                          key={set.id}
+                          href={`/staff/question-papers/${set.id}`}
+                          className={
+                            set.id === paper.id
+                              ? "rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground"
+                              : "rounded-md border border-border bg-surface-muted px-3 py-1.5 text-sm font-medium text-foreground hover:border-primary hover:text-primary"
+                          }
+                        >
+                          {set.set_name}
+                        </Link>
+                      ))}
+                    </div>
+                  )}
                   <p className="mt-1.5 text-xs text-muted">
                     {paper.exam_type} - {paper.department_name}
                     {paper.year_label ? ` - ${paper.year_label}` : ""}
@@ -1593,9 +1617,11 @@ export default function QuestionPaperDetailPage() {
                                     );
                                   })()}
                                   <div className="mt-2 flex flex-wrap gap-1.5">
-                                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
-                                      {question.marks} marks
-                                    </span>
+                                    {question.marks !== 2 && (
+                                      <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                                        {question.marks} marks
+                                      </span>
+                                    )}
                                     <span
                                       className={`rounded-full border px-2 py-0.5 text-xs font-medium capitalize ${DIFFICULTY_BADGE[question.difficulty]}`}
                                     >

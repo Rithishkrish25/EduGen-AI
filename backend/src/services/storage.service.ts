@@ -1,32 +1,74 @@
 import fs from "fs";
 import path from "path";
+import { pool } from "../config/database";
 import { env } from "../config/env";
 
 /**
- * Storage abstraction for uploaded documents.
+ * Storage abstraction for uploaded files.
  *
- * - When BLOB_READ_WRITE_TOKEN is set, files are stored in Vercel Blob
- *   as PRIVATE blobs (academic materials must not be reachable by URL
- *   alone; downloads stay behind the app's auth checks).
- * - Otherwise files stay on local disk under UPLOAD_DIR (on Vercel
- *   that defaults to /tmp, which is ephemeral — see docs/DEVELOPMENT.md
- *   section 82).
+ * Primary store is PostgreSQL (`stored_files.file_data`, migration
+ * 031): uploaded bytes survive redeploys on ephemeral-disk hosts
+ * (Render free wipes /tmp on every deploy, which previously broke
+ * document reprocess/download with ENOENT). Local disk is only a
+ * working copy for libraries that need a path, and Vercel Blob (when
+ * BLOB_READ_WRITE_TOKEN is set) is an extra mirror. Reads try the
+ * database first, then Blob, then the local path (legacy uploads).
  *
- * A storage "key" is the stored file name (e.g. "<uuid>.pdf"); in Blob
- * it lives under the `documents/` prefix. Keys never contain paths.
- *
- * NOTE (remaining wiring, owned by document controller/processing):
- * the current upload flow still records a local `storage_path` in the
- * documents table and processes/downloads from that path. Uploads are
- * mirrored to Blob here, but switching reads/deletes to this service
- * (and persisting the key instead of a local path) is a follow-up in
- * document.controller.ts / documentProcessing.service.ts.
+ * A storage "key" is the stored file name (e.g. "<uuid>.pdf") already
+ * recorded on documents / submissions / resources rows.
  */
 
-export type StorageMode = "vercel-blob" | "local-disk";
+export const FILE_MISSING_MESSAGE =
+  "File no longer available, please upload again";
+
+export class StoredFileMissingError extends Error {
+  constructor() {
+    super(FILE_MISSING_MESSAGE);
+    this.name = "StoredFileMissingError";
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* PostgreSQL byte store                                               */
+/* ------------------------------------------------------------------ */
+
+export async function saveFileToDatabase(
+  key: string,
+  body: Buffer,
+  contentType?: string
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO stored_files (storage_key, file_data, mime_type, file_size)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (storage_key) DO UPDATE
+       SET file_data = EXCLUDED.file_data,
+           mime_type = EXCLUDED.mime_type,
+           file_size = EXCLUDED.file_size,
+           updated_at = CURRENT_TIMESTAMP`,
+    [assertSafeKey(key), body, contentType ?? null, body.length]
+  );
+}
+
+export async function readFileFromDatabase(
+  key: string
+): Promise<Buffer | null> {
+  const result = await pool.query<{ file_data: Buffer }>(
+    `SELECT file_data FROM stored_files WHERE storage_key = $1`,
+    [assertSafeKey(key)]
+  );
+  return result.rows[0]?.file_data ?? null;
+}
+
+export async function deleteFileFromDatabase(key: string): Promise<void> {
+  await pool.query(`DELETE FROM stored_files WHERE storage_key = $1`, [
+    assertSafeKey(key),
+  ]);
+}
+
+export type StorageMode = "database" | "vercel-blob" | "local-disk";
 
 export function getStorageMode(): StorageMode {
-  return env.blobReadWriteToken ? "vercel-blob" : "local-disk";
+  return "database";
 }
 
 export function isBlobConfigured(): boolean {
@@ -67,9 +109,10 @@ export interface StoredFile {
 }
 
 /**
- * Persist an already-written local file (multer disk upload) to the
- * configured store. In Blob mode the local copy is kept as a temp
- * working copy for immediate processing; in local mode this is a no-op.
+ * Persist an already-written local file (multer disk upload).
+ * Bytes are saved to PostgreSQL first (durable across redeploys);
+ * Blob mirroring is best-effort extra. Throws if the database save
+ * fails so callers do not silently keep an ephemeral-only upload.
  */
 export async function persistUploadedFile(
   localPath: string,
@@ -77,104 +120,105 @@ export async function persistUploadedFile(
   contentType: string
 ): Promise<StoredFile> {
   const safeKey = assertSafeKey(key);
-  const stat = await fs.promises.stat(localPath);
-
-  if (!isBlobConfigured()) {
-    return {
-      key: safeKey,
-      mode: "local-disk",
-      localPath,
-      blobPathname: null,
-      size: stat.size,
-    };
-  }
-
-  const { put } = await import("@vercel/blob");
   const body = await fs.promises.readFile(localPath);
-  const result = await put(`${BLOB_PREFIX}${safeKey}`, body, {
-    access: "private",
-    token: env.blobReadWriteToken,
-    contentType,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-  });
+  await saveFileToDatabase(safeKey, body, contentType);
+
+  let blobPathname: string | null = null;
+  if (isBlobConfigured()) {
+    try {
+      const { put } = await import("@vercel/blob");
+      const result = await put(`${BLOB_PREFIX}${safeKey}`, body, {
+        access: "private",
+        token: env.blobReadWriteToken,
+        contentType,
+        addRandomSuffix: false,
+        allowOverwrite: true,
+      });
+      blobPathname = result.pathname;
+    } catch (error) {
+      console.error(
+        "Blob mirror failed; database copy is authoritative:",
+        error instanceof Error ? error.message : "unknown error"
+      );
+    }
+  }
 
   return {
     key: safeKey,
-    mode: "vercel-blob",
+    mode: "database",
     localPath,
-    blobPathname: result.pathname,
-    size: stat.size,
+    blobPathname,
+    size: body.length,
   };
 }
 
-/** Store an in-memory buffer (future non-multer callers). */
+/** Store an in-memory buffer (non-multer callers). */
 export async function putBuffer(
   key: string,
   body: Buffer,
   contentType: string
 ): Promise<StoredFile> {
   const safeKey = assertSafeKey(key);
-
-  if (!isBlobConfigured()) {
-    const localPath = localPathForKey(safeKey);
-    await fs.promises.mkdir(getLocalUploadDir(), { recursive: true });
-    await fs.promises.writeFile(localPath, body);
-    return {
-      key: safeKey,
-      mode: "local-disk",
-      localPath,
-      blobPathname: null,
-      size: body.length,
-    };
-  }
-
-  const { put } = await import("@vercel/blob");
-  const result = await put(`${BLOB_PREFIX}${safeKey}`, body, {
-    access: "private",
-    token: env.blobReadWriteToken,
-    contentType,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-  });
+  await saveFileToDatabase(safeKey, body, contentType);
+  const localPath = localPathForKey(safeKey);
+  await fs.promises.mkdir(getLocalUploadDir(), { recursive: true });
+  await fs.promises.writeFile(localPath, body);
   return {
     key: safeKey,
-    mode: "vercel-blob",
-    localPath: null,
-    blobPathname: result.pathname,
+    mode: "database",
+    localPath,
+    blobPathname: null,
     size: body.length,
   };
 }
 
-/** Read a stored file fully into memory. Throws if it does not exist. */
+/**
+ * Read a stored file fully into memory: database first, then Blob,
+ * then the legacy local path. Throws StoredFileMissingError with a
+ * friendly message (never a raw ENOENT path) when nowhere has it.
+ */
 export async function readStoredFile(key: string): Promise<Buffer> {
   const safeKey = assertSafeKey(key);
 
-  if (!isBlobConfigured()) {
-    return fs.promises.readFile(localPathForKey(safeKey));
+  const fromDb = await readFileFromDatabase(safeKey).catch(() => null);
+  if (fromDb) return fromDb;
+
+  if (isBlobConfigured()) {
+    try {
+      const { get } = await import("@vercel/blob");
+      const result = await get(`${BLOB_PREFIX}${safeKey}`, {
+        access: "private",
+        token: env.blobReadWriteToken,
+      });
+      if (result && result.statusCode === 200 && result.stream) {
+        return Buffer.from(await new Response(result.stream).arrayBuffer());
+      }
+    } catch {
+      // fall through to local / missing
+    }
   }
 
-  const { get } = await import("@vercel/blob");
-  const result = await get(`${BLOB_PREFIX}${safeKey}`, {
-    access: "private",
-    token: env.blobReadWriteToken,
-  });
-  if (!result || result.statusCode !== 200 || !result.stream) {
-    throw new Error("Stored file not found");
+  try {
+    return await fs.promises.readFile(localPathForKey(safeKey));
+  } catch {
+    throw new StoredFileMissingError();
   }
-  return Buffer.from(await new Response(result.stream).arrayBuffer());
 }
 
 /**
  * Materialise a stored file as a local path for libraries that need
- * one (pdf-parse/mammoth via textExtraction). In Blob mode this
- * downloads to the local upload dir; caller owns cleanup.
+ * one (textExtraction). Restores from the database when the local
+ * copy was wiped by a redeploy. Throws StoredFileMissingError when
+ * the file is gone everywhere.
  */
 export async function materializeStoredFile(key: string): Promise<string> {
   const safeKey = assertSafeKey(key);
   const localPath = localPathForKey(safeKey);
-  if (!isBlobConfigured()) {
+  try {
+    await fs.promises.access(localPath);
     return localPath;
+  } catch {
+    // restore below
   }
   const body = await readStoredFile(safeKey);
   await fs.promises.mkdir(getLocalUploadDir(), { recursive: true });
@@ -184,33 +228,29 @@ export async function materializeStoredFile(key: string): Promise<string> {
 
 export async function storedFileExists(key: string): Promise<boolean> {
   const safeKey = assertSafeKey(key);
-  if (!isBlobConfigured()) {
-    try {
-      await fs.promises.access(localPathForKey(safeKey));
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  const fromDb = await readFileFromDatabase(safeKey).catch(() => null);
+  if (fromDb) return true;
   try {
-    const { head } = await import("@vercel/blob");
-    await head(`${BLOB_PREFIX}${safeKey}`, {
-      token: env.blobReadWriteToken,
-    });
+    await fs.promises.access(localPathForKey(safeKey));
     return true;
   } catch {
     return false;
   }
 }
 
-/** Best-effort delete from the configured store and any local copy. */
+/** Best-effort delete from database, Blob and any local copy. */
 export async function deleteStoredFileByKey(key: string): Promise<void> {
   const safeKey = assertSafeKey(key);
+  await deleteFileFromDatabase(safeKey).catch(() => undefined);
   if (isBlobConfigured()) {
-    const { del } = await import("@vercel/blob");
-    await del(`${BLOB_PREFIX}${safeKey}`, {
-      token: env.blobReadWriteToken,
-    });
+    try {
+      const { del } = await import("@vercel/blob");
+      await del(`${BLOB_PREFIX}${safeKey}`, {
+        token: env.blobReadWriteToken,
+      });
+    } catch {
+      // best-effort
+    }
   }
   try {
     await fs.promises.unlink(localPathForKey(safeKey));

@@ -5,7 +5,10 @@ import {
   GenerationBusyError,
   runQueuedGeneration,
 } from "../services/generationQueue.service";
-import { listAnswerKeysForPaper } from "../services/answerKey.service";
+import {
+  ensureAnswerKeysForPaper,
+  listAnswerKeysForPaper,
+} from "../services/answerKey.service";
 import { recordAudit } from "../services/audit.service";
 import { notifyUser } from "../services/notifications.service";
 import {
@@ -39,6 +42,8 @@ import {
   getQuestionPaperFullDetail,
   getQuestionPaperQuestionById,
   listQuestionPapers,
+  listSiblingPaperSets,
+  repairRegulationBloomLevels,
   QuestionPaperListFilters,
   updateQuestionPaperDetails,
   updateQuestionPaperQuestion,
@@ -1707,6 +1712,17 @@ export async function generateQuestionPapersHandler(
     }
     const summaries = queued.result;
 
+    // Auto-create template answer keys for every generated set so
+    // Answer Key Coverage starts at 100%.
+    for (const summary of summaries) {
+      const detail = await getQuestionPaperFullDetail(
+        summary.paper.id
+      ).catch(() => null);
+      if (detail) {
+        await ensureAnswerKeysForPaper(detail.questions).catch(() => 0);
+      }
+    }
+
     res.status(201).json({
       success: true,
 
@@ -1860,10 +1876,32 @@ export async function getQuestionPaperHandler(
       detail.paper
     );
 
+    // Repair Q15 Bloom on papers generated before the generator fix.
+    const repaired = await repairRegulationBloomLevels(paperId).catch(
+      () => 0
+    );
+    if (repaired > 0) {
+      const refreshed = await getQuestionPaperFullDetail(paperId);
+      if (refreshed) {
+        detail.questions = refreshed.questions;
+      }
+    }
+
+    // Backfill template answer keys so coverage is 100% even for
+    // papers generated before auto keys existed.
+    await ensureAnswerKeysForPaper(
+      detail.questions
+    ).catch(() => 0);
+
     const answerKeys =
       await listAnswerKeysForPaper(
         paperId
       );
+
+    const siblingSets =
+      await listSiblingPaperSets(
+        paperId
+      ).catch(() => []);
 
     res.json({
       success: true,
@@ -1873,6 +1911,7 @@ export async function getQuestionPaperHandler(
       questions:
         detail.questions,
       answerKeys,
+      siblingSets,
     });
   } catch (error) {
     handleKnownError(
@@ -2233,9 +2272,15 @@ export async function approveQuestionPaperHandler(
       detail.paper
     );
 
+    // Repair legacy Q15 Bloom + backfill answer keys, then re-read.
+    await repairRegulationBloomLevels(paperId).catch(() => 0);
+    await ensureAnswerKeysForPaper(detail.questions).catch(() => 0);
+    const refreshedDetail =
+      (await getQuestionPaperFullDetail(paperId)) ?? detail;
+
     const evaluation =
       evaluatePaperForApproval(
-        detail
+        refreshedDetail
       );
 
     if (

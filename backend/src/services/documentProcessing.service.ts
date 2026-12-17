@@ -9,12 +9,24 @@ import { embedBatch, EmbeddingUnavailableError } from "./embedding.service";
 import { applySyllabusToSubject } from "./syllabus.service";
 import { extractText } from "./textExtraction.service";
 import {
+  FILE_MISSING_MESSAGE,
+  materializeStoredFile,
+  StoredFileMissingError,
+} from "./storage.service";
+import {
   parseSyllabusText,
   SYLLABUS_NO_UNITS_MESSAGE,
 } from "../utils/syllabusParser";
 
 function toSafeErrorMessage(error: unknown): string {
+  if (error instanceof StoredFileMissingError) {
+    return FILE_MISSING_MESSAGE;
+  }
   if (error instanceof Error) {
+    // Never surface raw filesystem paths / ENOENT to users.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return FILE_MISSING_MESSAGE;
+    }
     return error.message.slice(0, 500);
   }
   return "Document processing failed";
@@ -41,7 +53,10 @@ export async function processDocument(documentId: string): Promise<void> {
   await setProcessingStatus(documentId, "processing", { error: null });
 
   try {
-    const { segments, pageCount } = await extractText(document.storage_path);
+    // Restore bytes from PostgreSQL if the local copy was wiped by a
+    // redeploy; throws a friendly missing-file error if gone everywhere.
+    const localPath = await materializeStoredFile(document.stored_file_name);
+    const { segments, pageCount } = await extractText(localPath);
     const fullText = segments.map((segment) => segment.text).join("\n");
 
     const isSyllabus = document.document_type === "syllabus";

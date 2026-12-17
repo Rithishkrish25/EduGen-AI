@@ -166,11 +166,40 @@ export default function StaffQuestionPapersPage() {
                   </td>
                 </tr>
               ) : (
-                papers.map((paper) => (
+                [...papers]
+                  .sort((a, b) => {
+                    const groupA = a.template_id ?? a.id;
+                    const groupB = b.template_id ?? b.id;
+                    if (groupA !== groupB) {
+                      return (
+                        new Date(b.created_at).getTime() -
+                        new Date(a.created_at).getTime()
+                      );
+                    }
+                    return a.set_name.localeCompare(b.set_name);
+                  })
+                  .map((paper) => (
                   <tr key={paper.id} className="border-b border-border last:border-0">
                     <td className="px-4 py-3 text-foreground">{paper.exam_title}</td>
                     <td className="px-4 py-3 text-muted">{subjectLabel(paper.subject_id)}</td>
-                    <td className="px-4 py-3 text-muted">{paper.set_name}</td>
+                    <td className="px-4 py-3">
+                      <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                        {paper.set_name}
+                      </span>
+                      {paper.template_id &&
+                        papers.filter((p) => p.template_id === paper.template_id)
+                          .length > 1 && (
+                          <span className="ml-2 text-xs text-muted">
+                            of{" "}
+                            {
+                              papers.filter(
+                                (p) => p.template_id === paper.template_id
+                              ).length
+                            }{" "}
+                            sets
+                          </span>
+                        )}
+                    </td>
                     <td className="px-4 py-3 text-muted">
                       {formatDate(paper.created_at)}
                     </td>

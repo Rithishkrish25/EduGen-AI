@@ -227,3 +227,39 @@ ${contextBlock}`;
     expectedDiagramOrFormula: parsed.expectedDiagramOrFormula,
   });
 }
+
+/**
+ * Ensure every question row of a paper has an answer key.
+ * Missing keys get a template marking-scheme key immediately (no AI
+ * call), so Answer Key Coverage is 100% right after generation and
+ * for papers generated before keys were auto-created. Existing keys
+ * (AI or staff-edited) are never overwritten.
+ */
+export async function ensureAnswerKeysForPaper(
+  questions: QuestionPaperQuestionRow[]
+): Promise<number> {
+  if (questions.length === 0) return 0;
+  const existing = await pool.query<{ question_paper_question_id: string }>(
+    `SELECT question_paper_question_id FROM answer_keys
+      WHERE question_paper_question_id = ANY($1::uuid[])`,
+    [questions.map((question) => question.id)]
+  );
+  const have = new Set(
+    existing.rows.map((row) => row.question_paper_question_id)
+  );
+  let created = 0;
+  for (const question of questions) {
+    if (have.has(question.id)) continue;
+    await upsertAnswerKey(
+      question.id,
+      buildTemplateAnswerKey({
+        topic: topicFromQuestionText(question.question_text),
+        marks: question.marks,
+        angle: inferQuestionAngle(question.question_text),
+        questionText: question.question_text,
+      })
+    );
+    created += 1;
+  }
+  return created;
+}

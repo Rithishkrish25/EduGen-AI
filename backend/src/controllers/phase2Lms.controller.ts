@@ -134,7 +134,7 @@ async function streamResourceFile(
   try {
     body = await readStoredFile(info.storedFileName);
   } catch {
-    throw new NotFoundError("Resource file not found in storage");
+    throw new NotFoundError("File no longer available, please upload again");
   }
   const safeName = info.fileName.replace(/["\r\n]/g, "_") || "resource";
   res.setHeader("Content-Type", info.mimeType);

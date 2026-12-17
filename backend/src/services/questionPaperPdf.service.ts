@@ -675,6 +675,11 @@ function buildQuestionMeta(
     .filter(Boolean)
     .join(", ");
 
+  // Part A (2-mark) questions carry no per-question marks label;
+  // the Part A header already states 10x2=20. Keep [CO, L] tags.
+  if (question.marks === 2) {
+    return tags ? `[${tags}]` : "";
+  }
   const marksText =
     `(${question.marks} ${question.marks === 1 ? "Mark" : "Marks"})`;
 
@@ -2150,7 +2155,7 @@ export async function generateQuestionPaperPdf(
           question.question_text
         }${
           tags ? ` [${tags}]` : ""
-        } (${question.marks} Marks)`
+        }${question.marks === 2 ? "" : ` (${question.marks} Marks)`}`
       );
 
       doc.moveDown(0.35);

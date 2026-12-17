@@ -2286,7 +2286,7 @@ const DEFAULT_BLOOM_LEVEL: BloomLevel =
  *   L2 = 1 question
  *   L3 = 5 questions
  */
-function regulation2021BloomForQuestion(
+export function regulation2021BloomForQuestion(
   questionNumber: number
 ): BloomLevel {
   if (
@@ -2298,7 +2298,10 @@ function regulation2021BloomForQuestion(
       : "L2";
   }
 
-  if (questionNumber === 11) {
+  // Validator (questionPaper.service) requires Q11 and Q15 = L2,
+  // Q12-Q14 (and Part C Q16) = L3. Generator must match exactly or
+  // approval validation fails.
+  if (questionNumber === 11 || questionNumber === 15) {
     return "L2";
   }
 
@@ -3483,7 +3486,7 @@ function getRegulation2025PartBSplitMode(
     : config.optionB;
 }
 
-function regulation2025BloomForQuestion(
+export function regulation2025BloomForQuestion(
   questionNumber: number
 ): BloomLevel {
   if (questionNumber <= 10) {
@@ -3497,7 +3500,7 @@ function regulation2025BloomForQuestion(
     12: "L3",
     13: "L3",
     14: "L3",
-    15: "L3",
+    15: "L2",
   };
 
   return partBMap[questionNumber as 11 | 12 | 13 | 14 | 15] ?? "L2";
@@ -4375,21 +4378,33 @@ async function fillSlotsForSet(
          * difficulty/Bloom/CO mapping even when the stored bank row
          * has different metadata.
          */
+        // Regulation presets lock Bloom/CO per question number
+        // (e.g. Q15 must be L2); bank metadata must not override the
+        // blueprint or approval validation fails.
         difficulty:
-          selectedUnitSource ===
-          "question_bank"
+          selectedUnitSource === "question_bank" ||
+          isRegulation2021InternalTest1(input) ||
+          isRegulation2021Iat2Preset(input) ||
+          isRegulation2025Preset(input) ||
+          isRegulation2026Preset(input)
             ? slot.difficulty
             : match.difficulty,
 
         bloomLevel:
-          selectedUnitSource ===
-          "question_bank"
+          selectedUnitSource === "question_bank" ||
+          isRegulation2021InternalTest1(input) ||
+          isRegulation2021Iat2Preset(input) ||
+          isRegulation2025Preset(input) ||
+          isRegulation2026Preset(input)
             ? slot.bloomLevel
             : match.bloom_level,
 
         courseOutcomeId:
-          selectedUnitSource ===
-          "question_bank"
+          selectedUnitSource === "question_bank" ||
+          isRegulation2021InternalTest1(input) ||
+          isRegulation2021Iat2Preset(input) ||
+          isRegulation2025Preset(input) ||
+          isRegulation2026Preset(input)
             ? slot.courseOutcomeId
             : match.course_outcome_id,
 

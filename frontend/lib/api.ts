@@ -2376,6 +2376,12 @@ export async function getQuestionPaper(
   sections: QuestionPaperSection[];
   questions: QuestionPaperQuestion[];
   answerKeys: AnswerKey[];
+  siblingSets?: Array<{
+    id: string;
+    set_name: string;
+    status: QuestionPaperStatus;
+    maximum_marks: number;
+  }>;
 }> {
   return request(`/staff/question-papers/${paperId}`);
 }

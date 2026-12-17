@@ -917,6 +917,10 @@ function buildQuestionMeta(
     .filter(Boolean)
     .join(", ");
 
+  // Part A (2-mark): no per-question marks label, keep [CO, L].
+  if (question.marks === 2) {
+    return tags ? `[${tags}]` : "";
+  }
   const marksText =
     `(${question.marks} ${
       question.marks === 1
@@ -2760,7 +2764,7 @@ export async function generateQuestionPaperDocx(
                   tags
                     ? ` [${tags}]`
                     : ""
-                } (${question.marks} Marks)`,
+                }${question.marks === 2 ? "" : ` (${question.marks} Marks)`}`,
                 {
                   size: 20,
                 }

@@ -139,7 +139,7 @@ async function streamSubmissionFile(
   try {
     body = await readStoredFile(info.storedFileName);
   } catch {
-    throw new NotFoundError("Submission file not found in storage");
+    throw new NotFoundError("File no longer available, please upload again");
   }
   const safeName = info.fileName.replace(/["\r\n]/g, "_") || "submission";
   res.setHeader("Content-Type", info.mimeType);

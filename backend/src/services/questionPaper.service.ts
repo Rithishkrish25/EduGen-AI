@@ -491,6 +491,31 @@ export async function listQuestionsForPaper(
  * cross-set disjointness the sets were generated with. Papers without a
  * template have no siblings.
  */
+export interface SiblingPaperSet {
+  id: string;
+  set_name: string;
+  status: string;
+  maximum_marks: number;
+}
+
+/** All sets generated together (same template), incl. the paper itself. */
+export async function listSiblingPaperSets(
+  questionPaperId: string
+): Promise<SiblingPaperSet[]> {
+  const result = await pool.query<SiblingPaperSet>(
+    `SELECT sibling.id, sibling.set_name, sibling.status,
+            sibling.maximum_marks
+       FROM question_papers sibling
+       JOIN question_papers current_paper
+         ON current_paper.id = $1
+      WHERE sibling.template_id IS NOT NULL
+        AND sibling.template_id = current_paper.template_id
+      ORDER BY sibling.set_name ASC`,
+    [questionPaperId]
+  );
+  return result.rows;
+}
+
 export async function listSiblingPaperQuestions(
   questionPaperId: string
 ): Promise<QuestionPaperQuestionRow[]> {
@@ -1927,4 +1952,33 @@ export function evaluatePaperForApproval(
 
     errors,
   };
+}
+
+/**
+ * Repair Bloom levels on already-generated Regulation 2021/2025
+ * papers (generator previously assigned Q15 = L3 while the approval
+ * validator requires L2). Only rows carrying a regulation internal
+ * choice group are touched; custom papers are untouched.
+ */
+export async function repairRegulationBloomLevels(
+  questionPaperId: string
+): Promise<number> {
+  const result = await pool.query(
+    `UPDATE question_paper_questions
+        SET bloom_level = CASE
+              WHEN question_number IN (11, 15) THEN 'L2'
+              ELSE 'L3'
+            END,
+            updated_at = CURRENT_TIMESTAMP
+      WHERE question_paper_id = $1
+        AND question_number BETWEEN 11 AND 15
+        AND (internal_choice_group LIKE 'R2021%'
+             OR internal_choice_group LIKE 'R2025%')
+        AND bloom_level <> CASE
+              WHEN question_number IN (11, 15) THEN 'L2'
+              ELSE 'L3'
+            END`,
+    [questionPaperId]
+  );
+  return result.rowCount ?? 0;
 }

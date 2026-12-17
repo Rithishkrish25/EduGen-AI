@@ -692,6 +692,10 @@ export default function QuestionPaperPrintPage() {
       .filter(Boolean)
       .join(", ");
 
+    // Part A (2-mark): no per-question marks label, keep [CO, L].
+    if (question.marks === 2) {
+      return tags ? `[${tags}]` : "";
+    }
     const marksText = `(${question.marks} ${
       question.marks === 1 ? "Mark" : "Marks"
     })`;
@@ -1160,8 +1164,10 @@ export default function QuestionPaperPrintPage() {
                     <span>
                       {question.question_number}.{" "}
                       {question.question_text}
-                      {tags ? ` [${tags}]` : ""} (
-                      {question.marks} Marks)
+                      {tags ? ` [${tags}]` : ""}
+                      {question.marks === 2
+                        ? ""
+                        : ` (${question.marks} Marks)`}
                     </span>
                   </div>
                 );
