@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import FormField from "@/components/FormField";
 import RequireRole from "@/components/RequireRole";
 import { STUDENT_LINKS } from "@/lib/studentNav";
-import { formatDate } from "@/lib/format";
+import { formatDate, localDateKey } from "@/lib/format";
 import {
   ApiError,
   createStudyPlan,
@@ -75,6 +75,7 @@ export default function StudyPlannerPage() {
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState("");
   const [regenerating, setRegenerating] = useState(false);
+  const planRequestRef = useRef(0);
   const [togglingItemId, setTogglingItemId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -102,25 +103,38 @@ export default function StudyPlannerPage() {
   }
 
   async function loadPlanDetail(planId: string) {
+    // Guard against out-of-order responses when plans are clicked quickly.
+    const requestId = ++planRequestRef.current;
     setSelectedPlanId(planId);
     setPlanLoading(true);
     setPlanError("");
     try {
       const data = await getStudyPlan(planId);
+      if (planRequestRef.current !== requestId) return;
       setSelectedPlan(data.plan);
       setSelectedItems(data.items);
     } catch (err) {
+      if (planRequestRef.current !== requestId) return;
       setPlanError(err instanceof ApiError ? err.message : "Failed to load study plan");
     } finally {
-      setPlanLoading(false);
+      if (planRequestRef.current === requestId) setPlanLoading(false);
     }
+  }
+
+  function validDailyHours(value: string): number | null {
+    const hours = Number(value);
+    return Number.isFinite(hours) && hours >= 0.5 && hours <= 8 ? hours : null;
   }
 
   async function handleGenerateFromAssessment(assessment: UpcomingAssessment) {
     setError("");
+    const hours = validDailyHours(dailyHours);
+    if (hours === null) {
+      setError("Available hours per day must be between 0.5 and 8.");
+      return;
+    }
     setCreating(true);
     try {
-      const hours = Number(dailyHours);
       const result = await createStudyPlan({
         subjectId: assessment.subjectId,
         quizId: assessment.quizId,
@@ -140,12 +154,25 @@ export default function StudyPlannerPage() {
 
   async function handleCreateManualPlan() {
     setError("");
+    if (!manualSubjectId) {
+      setError("Please select a subject for the study plan.");
+      return;
+    }
+    if (!manualExamDate || manualExamDate < localDateKey()) {
+      setError("Target date must be today or later.");
+      return;
+    }
+    const hours = validDailyHours(manualDailyHours);
+    if (hours === null) {
+      setError("Available hours per day must be between 0.5 and 8.");
+      return;
+    }
     setCreating(true);
     try {
       const result = await createStudyPlan({
         subjectId: manualSubjectId,
         examDate: manualExamDate,
-        dailyHours: Number(manualDailyHours),
+        dailyHours: hours,
       });
       setMessage("Study plan created");
       setShowManualForm(false);
@@ -205,11 +232,11 @@ export default function StudyPlannerPage() {
           </p>
         </div>
 
-        {message && <p className="mb-4 text-sm text-success">{message}</p>}
-        {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+        {message && <p role="status" className="mb-4 text-sm text-success">{message}</p>}
+        {error && <p role="alert" className="mb-4 text-sm text-danger">{error}</p>}
 
         {loading ? (
-          <p className="text-sm text-muted">Loading study planner...</p>
+          <p role="status" className="text-sm text-muted">Loading study planner...</p>
         ) : (
           <>
             <div className="mb-8">
@@ -339,6 +366,7 @@ export default function StudyPlannerPage() {
                     <input
                       id="manualExamDate"
                       type="date"
+                      min={localDateKey()}
                       value={manualExamDate}
                       onChange={(e) => setManualExamDate(e.target.value)}
                       className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
@@ -359,7 +387,7 @@ export default function StudyPlannerPage() {
                   <div className="flex gap-2 sm:col-span-3">
                     <button
                       type="button"
-                      disabled={creating || !manualSubjectId || !manualExamDate}
+                      disabled={creating}
                       onClick={handleCreateManualPlan}
                       className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
                     >
@@ -419,9 +447,9 @@ export default function StudyPlannerPage() {
             {selectedPlanId && (
               <div className="rounded-lg border border-border bg-background p-5">
                 {planLoading ? (
-                  <p className="text-sm text-muted">Loading plan...</p>
+                  <p role="status" className="text-sm text-muted">Loading plan...</p>
                 ) : planError ? (
-                  <p className="text-sm text-danger">{planError}</p>
+                  <p role="alert" className="text-sm text-danger">{planError}</p>
                 ) : selectedPlan ? (
                   <>
                     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -434,6 +462,21 @@ export default function StudyPlannerPage() {
                         <p className="mt-1 text-sm font-medium text-foreground">
                           Study Plan Progress: {completedCount} / {selectedItems.length} Tasks Completed
                         </p>
+                        <div
+                          role="progressbar"
+                          aria-label="Study plan progress"
+                          aria-valuemin={0}
+                          aria-valuemax={selectedItems.length}
+                          aria-valuenow={completedCount}
+                          className="mt-2 h-2 w-full max-w-xs overflow-hidden rounded-full bg-surface-muted"
+                        >
+                          <div
+                            className="h-full bg-success transition-all"
+                            style={{
+                              width: `${selectedItems.length ? (completedCount / selectedItems.length) * 100 : 0}%`,
+                            }}
+                          />
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -469,7 +512,7 @@ export default function StudyPlannerPage() {
                                   disabled={togglingItemId === item.id}
                                   onChange={() => handleToggleItem(item)}
                                   className="mt-1"
-                                  aria-label="Mark task complete"
+                                  aria-label={`Mark "${item.topic_label}" as ${item.is_completed ? "incomplete" : "complete"}`}
                                 />
                                 <div className="flex-1">
                                   <div className="flex flex-wrap items-center gap-2">

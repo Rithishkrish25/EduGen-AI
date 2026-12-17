@@ -6,6 +6,8 @@ import DashboardLayout from "@/components/DashboardLayout";
 import { STUDENT_LINKS } from "@/lib/studentNav";
 import RequireRole from "@/components/RequireRole";
 import StatCard from "@/components/StatCard";
+import WeakTopicsPanel from "@/components/student/WeakTopicsPanel";
+import { StudentUpcomingDeadlines } from "@/components/ClassAssignmentWidgets";
 import { formatDateTime } from "@/lib/format";
 import {
   ApiError,
@@ -151,6 +153,8 @@ export default function StudentDashboardPage() {
           </div>
         )}
 
+        <StudentUpcomingDeadlines />
+
         <div className="mt-6 rounded-lg border border-border bg-background p-5">
           <h2 className="mb-4 text-base font-semibold text-foreground">Quick Actions</h2>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -180,6 +184,8 @@ export default function StudentDashboardPage() {
             </Link>
           </div>
         </div>
+
+        <WeakTopicsPanel />
 
         <div className="mt-8">
           <span className="section-label">Enrolled Courses</span>

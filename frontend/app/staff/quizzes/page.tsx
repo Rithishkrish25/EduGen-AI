@@ -34,6 +34,7 @@ export default function StaffQuizzesPage() {
 
   const [filterSubjectId, setFilterSubjectId] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
+  const [subjectsError, setSubjectsError] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -43,7 +44,10 @@ export default function StaffQuizzesPage() {
         if (active) setSubjects(data.subjects);
       })
       .catch(() => {
-        if (active) setSubjects([]);
+        if (active) {
+          setSubjects([]);
+          setSubjectsError(true);
+        }
       });
 
     return () => {
@@ -53,7 +57,6 @@ export default function StaffQuizzesPage() {
 
   useEffect(() => {
     let active = true;
-
     listStaffQuizzes({
       page,
       limit: 10,
@@ -62,6 +65,7 @@ export default function StaffQuizzesPage() {
     })
       .then((result) => {
         if (!active) return;
+        setError("");
         setQuizzes(result.items);
         setTotalPages(result.totalPages);
       })
@@ -78,6 +82,15 @@ export default function StaffQuizzesPage() {
     };
   }, [page, filterSubjectId, filterStatus]);
 
+  const hasFilters = Boolean(filterSubjectId || filterStatus);
+
+  function clearFilters() {
+    setFilterSubjectId("");
+    setFilterStatus("");
+    setPage(1);
+    setLoading(true);
+  }
+
   function applyFilter(setter: (value: string) => void, value: string) {
     setLoading(true);
     setPage(1);
@@ -91,11 +104,17 @@ export default function StaffQuizzesPage() {
           Create, review, and publish quizzes for your assigned subjects.
         </p>
 
-        {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+        {error && <p role="alert" className="mb-4 text-sm text-danger">{error}</p>}
+        {subjectsError && (
+          <p role="alert" className="mb-4 text-sm text-warning">
+            Your subjects could not be loaded, so the subject filter may be incomplete.
+          </p>
+        )}
 
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-muted p-3">
           <div className="flex flex-wrap gap-2">
             <select
+              aria-label="Filter by subject"
               value={filterSubjectId}
               onChange={(e) => applyFilter(setFilterSubjectId, e.target.value)}
               className="rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
@@ -108,6 +127,7 @@ export default function StaffQuizzesPage() {
               ))}
             </select>
             <select
+              aria-label="Filter by status"
               value={filterStatus}
               onChange={(e) => applyFilter(setFilterStatus, e.target.value)}
               className="rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
@@ -119,6 +139,15 @@ export default function StaffQuizzesPage() {
                 </option>
               ))}
             </select>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-primary/5"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
           <Link
             href="/staff/quizzes/create"
@@ -132,13 +161,13 @@ export default function StaffQuizzesPage() {
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
-                <th className="px-4 py-3">Title</th>
-                <th className="px-4 py-3">Subject</th>
-                <th className="px-4 py-3">Questions</th>
-                <th className="px-4 py-3">Attempts</th>
-                <th className="px-4 py-3">Created</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Actions</th>
+                <th scope="col" className="px-4 py-3">Title</th>
+                <th scope="col" className="px-4 py-3">Subject</th>
+                <th scope="col" className="px-4 py-3">Questions</th>
+                <th scope="col" className="px-4 py-3">Attempts</th>
+                <th scope="col" className="px-4 py-3">Created</th>
+                <th scope="col" className="px-4 py-3">Status</th>
+                <th scope="col" className="px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -151,7 +180,7 @@ export default function StaffQuizzesPage() {
               ) : quizzes.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-muted">
-                    No quizzes yet. Create one to get started.
+                    {hasFilters ? "No quizzes match these filters. Try clearing them." : "No quizzes yet. Create one to get started."}
                   </td>
                 </tr>
               ) : (
@@ -174,6 +203,7 @@ export default function StaffQuizzesPage() {
                     <td className="px-4 py-3">
                       <Link
                         href={`/staff/quizzes/${quiz.id}`}
+                        aria-label={`${quiz.status === "draft" ? "Review or publish" : "View"} quiz ${quiz.title ?? "Untitled quiz"}`}
                         className="text-primary hover:underline"
                       >
                         {quiz.status === "draft" ? "Review / Publish" : "View"}

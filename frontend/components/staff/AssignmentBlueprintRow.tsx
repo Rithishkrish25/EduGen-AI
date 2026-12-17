@@ -46,10 +46,18 @@ export function AssignmentBlueprintRow({
   onRemove,
   disabled = false,
 }: AssignmentBlueprintRowProps) {
-  // Local marks state as a string so the input field stays controlled cleanly.
-  const [marksInput, setMarksInput] = useState<string>(
-    slot.marks != null ? String(slot.marks) : ""
-  );
+  // Local marks text, keyed by the parent value it was typed against, so an
+  // external reset is reflected without a synchronising effect.
+  const [marksDraft, setMarksDraft] = useState<{
+    forMarks: number | null;
+    text: string;
+  } | null>(null);
+  const marksInput =
+    marksDraft && marksDraft.forMarks === slot.marks
+      ? marksDraft.text
+      : slot.marks != null
+        ? String(slot.marks)
+        : "";
 
   // When the units array changes, clear the selected unit only if it no
   // longer exists in the new list (e.g. subject changed).  Do NOT clear it
@@ -62,11 +70,6 @@ export function AssignmentBlueprintRow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [units]);
 
-  // Keep local marks input in sync if the parent resets the slot externally.
-  useEffect(() => {
-    setMarksInput(slot.marks != null ? String(slot.marks) : "");
-  }, [slot.marks]);
-
   function handleUnitChange(unitId: string) {
     onChange({ ...slot, unitId });
   }
@@ -76,12 +79,15 @@ export function AssignmentBlueprintRow({
   }
 
   function handleMarksChange(raw: string) {
-    setMarksInput(raw);
     const parsed = parseInt(raw, 10);
     if (raw === "") {
+      setMarksDraft({ forMarks: null, text: raw });
       onChange({ ...slot, marks: null });
     } else if (Number.isInteger(parsed) && parsed >= 1) {
+      setMarksDraft({ forMarks: parsed, text: raw });
       onChange({ ...slot, marks: parsed });
+    } else {
+      setMarksDraft({ forMarks: slot.marks ?? null, text: raw });
     }
     // If invalid (non-integer / < 1), don't update parent — wait for user to
     // finish typing.

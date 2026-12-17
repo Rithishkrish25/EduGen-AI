@@ -1,3 +1,16 @@
+import {
+  FRIENDLY_SERVER_MESSAGE,
+  demoResponse,
+  getDemoUser,
+} from "./demo";
+import { DEMO_MODE_ENABLED, parseAdminSetupStatus } from "./mode";
+import type { AdminSetupStatus } from "./mode";
+import type { SyllabusDetection } from "./syllabus";
+
+export type { AdminSetupStatus } from "./mode";
+
+export type { SyllabusDetection } from "./syllabus";
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5000/api";
 
@@ -31,27 +44,56 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  // Demo Mode: serve clearly-labelled sample data, never hit the server.
+  if (getDemoUser()) {
+    return demoResponse(path, options) as T;
+  }
+
   const isFormData =
     typeof FormData !== "undefined" && options.body instanceof FormData;
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: "include",
-    cache: "no-store",
-    ...options,
-    headers: isFormData
-      ? { ...options.headers }
-      : { "Content-Type": "application/json", ...options.headers },
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: "include",
+      cache: "no-store",
+      ...options,
+      headers: isFormData
+        ? { ...options.headers }
+        : { "Content-Type": "application/json", ...options.headers },
+    });
+  } catch {
+    // Network failure / backend unreachable — never surface a raw error.
+    // Real mode: no demo fallback, just the friendly waking-up message.
+    if (DEMO_MODE_ENABLED && path.startsWith("/auth/registration-options")) {
+      return demoResponse(path, options) as T;
+    }
+    throw new ApiError(FRIENDLY_SERVER_MESSAGE, 0);
+  }
 
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    const message =
-      data && typeof data.message === "string"
-        ? data.message
-        : "Something went wrong";
+    const rawMessage =
+      data && typeof data.message === "string" ? data.message : "";
+    const isServerFailure =
+      response.status >= 500 ||
+      /internal server error/i.test(rawMessage);
 
-    throw new ApiError(message, response.status);
+    if (
+      DEMO_MODE_ENABLED &&
+      isServerFailure &&
+      path.startsWith("/auth/registration-options")
+    ) {
+      return demoResponse(path, options) as T;
+    }
+
+    throw new ApiError(
+      isServerFailure
+        ? FRIENDLY_SERVER_MESSAGE
+        : rawMessage || "Something went wrong. Please try again.",
+      response.status
+    );
   }
 
   return data as T;
@@ -61,20 +103,45 @@ export async function downloadFile(
   path: string,
   filename: string
 ): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: "include",
-    cache: "no-store",
-  });
+  if (getDemoUser()) {
+    const blob = new Blob(
+      [
+        "EduGen AI — Demo Mode\n\nThis is a sample export generated in Demo Mode. " +
+          "Connect the live backend to download the real document.\n",
+      ],
+      { type: "text/plain" }
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename.replace(/\.(pdf|docx|xlsx|zip)$/i, "") + "-demo.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    return;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(FRIENDLY_SERVER_MESSAGE, 0);
+  }
 
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-
-    const message =
-      data && typeof data.message === "string"
-        ? data.message
-        : "Failed to download file";
-
-    throw new ApiError(message, response.status);
+    const rawMessage =
+      data && typeof data.message === "string" ? data.message : "";
+    throw new ApiError(
+      response.status >= 500 || /internal server error/i.test(rawMessage)
+        ? FRIENDLY_SERVER_MESSAGE
+        : rawMessage || "Failed to download file",
+      response.status
+    );
   }
 
   const blob = await response.blob();
@@ -206,6 +273,36 @@ export async function logoutRequest(): Promise<{
 
 export async function getCurrentUser(): Promise<AuthResponse> {
   return request<AuthResponse>("/auth/me");
+}
+
+/**
+ * First-admin setup status from the real backend. Returns null when
+ * the endpoint is unavailable/unrecognised so the UI can gracefully
+ * show the setup form (a 409 on submit then means an admin exists).
+ */
+export async function getAdminSetupStatus(): Promise<AdminSetupStatus | null> {
+  try {
+    const data = await request<unknown>("/auth/setup-status");
+    return parseAdminSetupStatus(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Creates the one original admin on the real backend
+ * (POST /api/auth/setup-admin). Throws ApiError with status 409 when
+ * an admin already exists.
+ */
+export async function setupAdminRequest(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return request<AuthResponse>("/auth/setup-admin", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 function buildQuery(params: object): string {
@@ -862,6 +959,8 @@ export interface SafeDocument {
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
+  /** Present for syllabus uploads: detected units/topics or processing state. */
+  syllabusDetection?: SyllabusDetection | null;
 }
 
 export function getDocumentDownloadUrl(documentId: string): string {
@@ -883,6 +982,7 @@ export async function uploadStaffDocument(
 ): Promise<{
   success: boolean;
   document: SafeDocument;
+  message?: string;
 }> {
   return request(`/staff/subjects/${subjectId}/documents`, {
     method: "POST",
@@ -896,6 +996,7 @@ export async function setStaffDocumentApproval(
 ): Promise<{
   success: boolean;
   document: SafeDocument;
+  message?: string;
 }> {
   return request(`/staff/documents/${documentId}/approval`, {
     method: "PATCH",
@@ -908,6 +1009,7 @@ export async function reprocessStaffDocument(
 ): Promise<{
   success: boolean;
   document: SafeDocument;
+  message?: string;
 }> {
   return request(`/staff/documents/${documentId}/reprocess`, {
     method: "POST",
@@ -2039,6 +2141,41 @@ export interface ValidationReport {
   };
 
   warnings: string[];
+
+  /** Strict cross-set disjointness proof (overlapCount must be 0). */
+  crossSetOverlap?: {
+    overlapCount: number;
+    disjoint: boolean;
+    similarityThreshold: number;
+    comparedSets: string[];
+    pairs: Array<{
+      setA: string;
+      setB: string;
+      overlapCount: number;
+      sharedQuestionIds: string[];
+      exactTextMatches: number;
+      nearDuplicateMatches: number;
+      maxSimilarity: number;
+    }>;
+    message: string;
+  };
+
+  /** Unit x subtopic x CO x Bloom x angle coverage matrix. */
+  subtopicCoverage?: {
+    totalQuestions: number;
+    distinctSubtopics: number;
+    distinctAngles: number;
+    anglesUsed: string[];
+    subtopicsByUnit: Record<string, string[]>;
+    matrix: Array<{
+      unitId: string | null;
+      subtopic: string;
+      courseOutcomeId: string | null;
+      bloomLevel: string | null;
+      angle: string;
+      count: number;
+    }>;
+  };
 }
 
 export async function validateQuestionPaperBlueprint(
@@ -2109,6 +2246,9 @@ export interface QuestionPaperQuestion {
   marks: number;
   unit_id: string | null;
   topic_id: string | null;
+  /** Present in Demo Mode / newer papers; coverage matrix is authoritative. */
+  subtopic?: string | null;
+  question_angle?: string | null;
   difficulty: QuestionDifficulty;
   bloom_level: BloomLevel;
   course_outcome_id: string | null;
@@ -2561,6 +2701,43 @@ export async function getAiUsageAnalytics(): Promise<{
   analytics: AiUsageAnalytics;
 }> {
   return request(`/admin/analytics/ai-usage`);
+}
+
+export interface AdminAiUsage {
+  success: boolean;
+  usage: {
+    day: string;
+    aiCallsTodayByProvider: Record<string, number>;
+    aiCallsToday: number;
+    aiCallFailuresToday: number;
+    cacheHitsToday: number;
+    cacheMissesToday: number;
+    cacheHitRate: number | null;
+    bankReusedToday: number;
+    aiGeneratedToday: number;
+    bankReuseRate: number | null;
+    jobsCompletedToday: number;
+    jobsRejectedBusyToday: number;
+    queueLength: number;
+    runningJobs: number;
+    concurrency: number;
+    topUsersToday: Array<{ userId: string; generations: number }>;
+    note: string;
+  };
+  questionBank: {
+    total: number;
+    approved: number;
+    aiGenerated: number;
+    reusable: number;
+    totalReuses: number;
+    subjectsCovered: number;
+  } | null;
+  providers: Array<{ provider: string; configured: boolean; model: string }>;
+  routerCache: { entries: number; ttlMs: number; maxEntries: number };
+}
+
+export async function getAdminAiUsage(): Promise<AdminAiUsage> {
+  return request(`/admin/ai-usage`);
 }
 
 export interface AcademicAnalytics {

@@ -32,8 +32,17 @@ export function AssignmentStudentSection({
   onManualStudentsChange = () => {},
   disabled = false,
 }: AssignmentStudentSectionProps) {
-  const [students, setStudents] = useState<EnrollableStudent[]>([]);
-  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [studentsState, setStudentsState] = useState<{
+    subjectId: string | null;
+    students: EnrollableStudent[];
+    loaded: boolean;
+  }>({ subjectId: null, students: [], loaded: false });
+  const students =
+    studentsState.subjectId === subjectId ? studentsState.students : [];
+  const loadingStudents = Boolean(
+    subjectId &&
+      !(studentsState.subjectId === subjectId && studentsState.loaded)
+  );
   const [searchTerm, setSearchTerm] = useState("");
 
   // Manual-mode local state
@@ -106,18 +115,14 @@ export function AssignmentStudentSection({
 
   // Fetch enrolled students whenever subjectId changes
   useEffect(() => {
-    if (!subjectId) {
-      setStudents([]);
-      return;
-    }
+    if (!subjectId) return;
 
     let cancelled = false;
-    setLoadingStudents(true);
 
     listEnrollableStudents(subjectId)
       .then(({ students: fetched }) => {
         if (!cancelled) {
-          setStudents(fetched);
+          setStudentsState({ subjectId, students: fetched, loaded: true });
           // If the enrolled list becomes empty, fall back to count_only
           if (fetched.length === 0 && studentMode === "enrolled") {
             onModeChange("count_only");
@@ -125,10 +130,8 @@ export function AssignmentStudentSection({
         }
       })
       .catch(() => {
-        if (!cancelled) setStudents([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingStudents(false);
+        if (!cancelled)
+          setStudentsState({ subjectId, students: [], loaded: true });
       });
 
     return () => {

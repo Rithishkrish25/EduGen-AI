@@ -11,13 +11,14 @@ export default function StudentSubjectsPage() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let active = true;
 
     listStudentSubjects()
       .then((data) => {
-        if (active) setSubjects(data.subjects);
+        if (active) { setError(""); setSubjects(data.subjects); }
       })
       .catch((err) => {
         if (active) {
@@ -31,21 +32,32 @@ export default function StudentSubjectsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshKey]);
 
   return (
     <RequireRole role="student">
       <DashboardLayout role="Student" title="My Subjects" links={STUDENT_LINKS}>
-        {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+        {error && (
+          <p role="alert" className="mb-4 text-sm text-danger">
+            {error}{" "}
+            <button
+              type="button"
+              onClick={() => { setLoading(true); setRefreshKey((k) => k + 1); }}
+              className="font-medium underline"
+            >
+              Retry
+            </button>
+          </p>
+        )}
 
         <div className="overflow-x-auto rounded-lg border border-border bg-background">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
-                <th className="px-4 py-3">Code</th>
-                <th className="px-4 py-3">Name</th>
-                <th className="px-4 py-3">Credits</th>
-                <th className="px-4 py-3">Actions</th>
+                <th scope="col" className="px-4 py-3">Code</th>
+                <th scope="col" className="px-4 py-3">Name</th>
+                <th scope="col" className="px-4 py-3">Credits</th>
+                <th scope="col" className="px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -58,7 +70,7 @@ export default function StudentSubjectsPage() {
               ) : subjects.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-6 text-center text-muted">
-                    No subjects are available for your department and semester yet.
+                    {error ? "Subjects could not be loaded." : "No subjects are available for your department and semester yet."}
                   </td>
                 </tr>
               ) : (
@@ -70,6 +82,7 @@ export default function StudentSubjectsPage() {
                     <td className="px-4 py-3">
                       <Link
                         href={`/student/subjects/${subject.id}`}
+                        aria-label={`View ${subject.subject_code} ${subject.subject_name}`}
                         className="text-primary hover:underline"
                       >
                         View

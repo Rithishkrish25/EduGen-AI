@@ -13,6 +13,12 @@ import QuestionBankPanel from "@/components/staff/QuestionBankPanel";
 import ReadinessPanel from "@/components/staff/ReadinessPanel";
 import { formatDate, formatFileSize } from "@/lib/format";
 import {
+  detectSyllabusFromText,
+  isPlainTextFile,
+  syllabusProcessingDetection,
+  SyllabusDetection,
+} from "@/lib/syllabus";
+import {
   ApiError,
   CourseOutcome,
   createCourseOutcome,
@@ -147,6 +153,10 @@ export default function StaffSubjectDetailPage() {
   const [uploadUnitId, setUploadUnitId] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploadLoading, setUploadLoading] = useState(false);
+  const [parsedSyllabus, setParsedSyllabus] = useState<{
+    fileKey: string;
+    detection: SyllabusDetection;
+  } | null>(null);
   const [documentActionId, setDocumentActionId] = useState<string | null>(null);
   const [documentDeleteTarget, setDocumentDeleteTarget] = useState<SafeDocument | null>(null);
   const [documentDeleteLoading, setDocumentDeleteLoading] = useState(false);
@@ -195,6 +205,46 @@ export default function StaffSubjectDetailPage() {
       active = false;
     };
   }, [subjectId, refreshKey]);
+
+  // One syllabus document covers all units: when a syllabus TXT is
+  // chosen, parse it in the browser and preview detected units/topics.
+  // PDF/DOCX/PPTX text is extracted during processing, so show that
+  // honest state instead of pretending the browser parsed it.
+  const syllabusFileKey = uploadFile
+    ? `${uploadFile.name}:${uploadFile.size}:${uploadFile.lastModified}`
+    : "";
+  useEffect(() => {
+    if (
+      !uploadFile ||
+      uploadDocumentType !== "syllabus" ||
+      !isPlainTextFile(uploadFile.name, uploadFile.type)
+    ) {
+      return;
+    }
+    let active = true;
+    const fileKey = syllabusFileKey;
+    uploadFile
+      .text()
+      .then((text) => {
+        if (active)
+          setParsedSyllabus({
+            fileKey,
+            detection: detectSyllabusFromText(text),
+          });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [uploadFile, uploadDocumentType, syllabusFileKey]);
+  const syllabusDetection: SyllabusDetection | null =
+    uploadFile && uploadDocumentType === "syllabus"
+      ? isPlainTextFile(uploadFile.name, uploadFile.type)
+        ? parsedSyllabus?.fileKey === syllabusFileKey
+          ? parsedSyllabus.detection
+          : null
+        : syllabusProcessingDetection(uploadFile.name)
+      : null;
 
   function bumpRefresh() {
     setLoading(true);
@@ -408,6 +458,7 @@ export default function StaffSubjectDetailPage() {
     setUploadDocumentType("");
     setUploadUnitId("");
     setUploadError("");
+    setParsedSyllabus(null);
     setShowUploadForm(true);
   }
 
@@ -430,11 +481,26 @@ export default function StaffSubjectDetailPage() {
     if (uploadUnitId) {
       formData.append("unitId", uploadUnitId);
     }
+    // Syllabus TXT: send the text so unit/topic detection is recorded
+    // with the document. Other formats are parsed during processing.
+    if (
+      uploadDocumentType === "syllabus" &&
+      isPlainTextFile(uploadFile.name, uploadFile.type)
+    ) {
+      formData.append("syllabusText", await uploadFile.text());
+    }
 
     setUploadLoading(true);
     try {
-      await uploadStaffDocument(subjectId, formData);
-      setMessage("Document uploaded successfully");
+      const result = await uploadStaffDocument(subjectId, formData);
+      setMessage(
+        result.document.syllabusDetection?.message ??
+          result.message ??
+          (uploadDocumentType === "syllabus"
+            ? syllabusDetection?.message ??
+              "Syllabus uploaded — processing to detect units and topics."
+            : "Document uploaded successfully")
+      );
       setShowUploadForm(false);
       bumpRefresh();
     } catch (err) {
@@ -449,8 +515,11 @@ export default function StaffSubjectDetailPage() {
     setMessage("");
     setDocumentActionId(document.id);
     try {
-      await setStaffDocumentApproval(document.id, !document.isApproved);
-      setMessage(document.isApproved ? "Document unapproved" : "Document approved");
+      const result = await setStaffDocumentApproval(document.id, !document.isApproved);
+      setMessage(
+        result.message ??
+          (document.isApproved ? "Document unapproved" : "Document approved")
+      );
       bumpRefresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update approval");
@@ -464,8 +533,8 @@ export default function StaffSubjectDetailPage() {
     setMessage("");
     setDocumentActionId(document.id);
     try {
-      await reprocessStaffDocument(document.id);
-      setMessage("Document reprocessing complete");
+      const result = await reprocessStaffDocument(document.id);
+      setMessage(result.message ?? "Document reprocessing complete");
       bumpRefresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to reprocess document");
@@ -478,8 +547,8 @@ export default function StaffSubjectDetailPage() {
     if (!documentDeleteTarget) return;
     setDocumentDeleteLoading(true);
     try {
-      await deleteStaffDocument(documentDeleteTarget.id);
-      setMessage("Document deleted successfully");
+      const result = await deleteStaffDocument(documentDeleteTarget.id);
+      setMessage(result.message ?? "Document deleted successfully");
       setDocumentDeleteTarget(null);
       bumpRefresh();
     } catch (err) {
@@ -959,6 +1028,33 @@ export default function StaffSubjectDetailPage() {
                       </FormField>
                     </div>
 
+                    {uploadDocumentType === "syllabus" && (
+                      <p className="text-sm text-muted">
+                        One syllabus document covers all units of this subject —
+                        leave Unit as &ldquo;No specific unit&rdquo;. Units and topics are
+                        detected from the syllabus and used for question-paper
+                        generation.
+                      </p>
+                    )}
+                    {syllabusDetection && (
+                      <div className="rounded-md border border-border bg-primary/5 px-4 py-3 text-sm text-foreground">
+                        <p>{syllabusDetection.message}</p>
+                        {syllabusDetection.units.length > 0 && (
+                          <ul className="mt-2 list-disc pl-5 text-muted">
+                            {syllabusDetection.units.map((unit) => (
+                              <li key={unit.unitNumber}>
+                                Unit {unit.unitNumber}: {unit.title}
+                                {unit.courseOutcome
+                                  ? ` (${unit.courseOutcome})`
+                                  : ""}{" "}
+                                — {unit.topics.length} topics
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
                     {uploadError && <p className="text-sm text-danger">{uploadError}</p>}
 
                     <div className="flex gap-2">
@@ -1007,6 +1103,17 @@ export default function StaffSubjectDetailPage() {
                             <tr key={document.id} className="border-b border-border last:border-0">
                               <td className="px-4 py-3 text-foreground">
                                 {document.originalFileName}
+                                {document.syllabusDetection && (
+                                  <span className="block text-xs text-muted">
+                                    {document.syllabusDetection.status ===
+                                    "detected"
+                                      ? `Detected ${document.syllabusDetection.detectedUnitCount} units · ${document.syllabusDetection.detectedTopicCount} topics`
+                                      : document.syllabusDetection.status ===
+                                          "processing"
+                                        ? "Processing — units/topics detected after text extraction"
+                                        : "No UNIT headings detected"}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-4 py-3 text-muted">
                                 {DOCUMENT_TYPE_LABELS[document.documentType]}

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { useSession } from "@/lib/session";
+import GlobalSearch from "./GlobalSearch";
 import { SidebarLink } from "./Sidebar";
 
 interface HeaderProps {
@@ -63,7 +64,13 @@ export default function Header({ title, role, links = [] }: HeaderProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        {(role === "Staff" || role === "Student") && (
+          <div className="mx-4 hidden min-w-0 flex-1 max-w-md md:block">
+            <GlobalSearch idSuffix="desktop" />
+          </div>
+        )}
+
+        <div className="flex shrink-0 items-center gap-3">
           {user && (
             <div className="hidden items-center gap-2.5 sm:flex">
               <div className="flex flex-col items-end leading-tight">
@@ -85,6 +92,12 @@ export default function Header({ title, role, links = [] }: HeaderProps) {
           </button>
         </div>
       </div>
+
+      {(role === "Staff" || role === "Student") && (
+        <div className="border-t border-border px-4 py-2 md:hidden">
+          <GlobalSearch idSuffix="mobile" />
+        </div>
+      )}
 
       {links.length > 0 && menuOpen && (
         <nav

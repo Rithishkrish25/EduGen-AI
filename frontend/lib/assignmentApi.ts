@@ -1,4 +1,5 @@
 import { API_BASE_URL, ApiError, SafeDocument, downloadFile } from "./api";
+import { FRIENDLY_SERVER_MESSAGE, demoResponse, getDemoUser } from "./demo";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -136,26 +137,38 @@ export interface EnrollableStudent {
 // ─── Internal fetch helper ────────────────────────────────────────────────────
 
 async function req<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (getDemoUser()) {
+    return demoResponse(path, options) as T;
+  }
+
   const isFormData =
     typeof FormData !== "undefined" && options.body instanceof FormData;
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: "include",
-    cache: "no-store",
-    ...options,
-    headers: isFormData
-      ? { ...options.headers }
-      : { "Content-Type": "application/json", ...options.headers },
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: "include",
+      cache: "no-store",
+      ...options,
+      headers: isFormData
+        ? { ...options.headers }
+        : { "Content-Type": "application/json", ...options.headers },
+    });
+  } catch {
+    throw new ApiError(FRIENDLY_SERVER_MESSAGE, 0);
+  }
 
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    const message =
-      data && typeof data.message === "string"
-        ? data.message
-        : "Something went wrong";
-    throw new ApiError(message, response.status);
+    const rawMessage =
+      data && typeof data.message === "string" ? data.message : "";
+    throw new ApiError(
+      response.status >= 500 || /internal server error/i.test(rawMessage)
+        ? FRIENDLY_SERVER_MESSAGE
+        : rawMessage || "Something went wrong. Please try again.",
+      response.status
+    );
   }
 
   return data as T;
@@ -334,21 +347,37 @@ export async function downloadConsolidatedDocx(assignmentId: string): Promise<vo
 export async function parsePdfStudentList(
   file: File
 ): Promise<{ students: { registerNumber: string; name: string }[]; truncated: boolean; total: number }> {
+  if (getDemoUser()) {
+    return demoResponse("/staff/assignments/parse-student-pdf", {
+      method: "POST",
+    }) as { students: { registerNumber: string; name: string }[]; truncated: boolean; total: number };
+  }
+
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await fetch(`${API_BASE_URL}/staff/assignments/parse-student-pdf`, {
-    method: "POST",
-    credentials: "include",
-    body: formData,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/staff/assignments/parse-student-pdf`, {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+    });
+  } catch {
+    throw new ApiError(FRIENDLY_SERVER_MESSAGE, 0);
+  }
 
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
-    const message =
-      data && typeof data.message === "string" ? data.message : "Failed to parse PDF";
-    throw new ApiError(message, response.status);
+    const rawMessage =
+      data && typeof data.message === "string" ? data.message : "";
+    throw new ApiError(
+      response.status >= 500 || /internal server error/i.test(rawMessage)
+        ? FRIENDLY_SERVER_MESSAGE
+        : rawMessage || "Failed to parse PDF",
+      response.status
+    );
   }
 
   return data as { students: { registerNumber: string; name: string }[]; truncated: boolean; total: number };

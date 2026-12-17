@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import RequireRole from "@/components/RequireRole";
 import { STUDENT_LINKS } from "@/lib/studentNav";
-import { formatDate } from "@/lib/format";
+import { formatDate, localDateKey } from "@/lib/format";
 import {
   ApiError,
   listStudentOnlineClasses,
@@ -21,17 +21,18 @@ const STATUS_BADGE: Record<string, string> = {
 
 function isPast(onlineClass: StudentOnlineClass): boolean {
   if (onlineClass.status === "completed" || onlineClass.status === "cancelled") return true;
-  const today = new Date().toISOString().slice(0, 10);
-  return onlineClass.class_date < today;
+  // Local date, not UTC: toISOString() is still "yesterday" until 5:30 AM IST.
+  return onlineClass.class_date < localDateKey();
 }
 
-function handleJoin(url: string) {
+function handleJoin(url: string): boolean {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     window.open(url, "_blank", "noopener,noreferrer");
+    return true;
   } catch {
-    // Ignore invalid URLs rather than navigating unsafely.
+    return false;
   }
 }
 
@@ -39,12 +40,14 @@ export default function StudentOnlineClassesPage() {
   const [classes, setClasses] = useState<StudentOnlineClass[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [joinError, setJoinError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let active = true;
     listStudentOnlineClasses()
       .then((data) => {
-        if (active) setClasses(data.classes);
+        if (active) { setError(""); setClasses(data.classes); }
       })
       .catch((err) => {
         if (active) setError(err instanceof ApiError ? err.message : "Failed to load online classes");
@@ -55,13 +58,15 @@ export default function StudentOnlineClassesPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshKey]);
 
-  const upcoming = classes.filter((c) => !isPast(c));
-  const previous = classes.filter((c) => isPast(c));
+  const byDateTime = (a: StudentOnlineClass, b: StudentOnlineClass) =>
+    `${a.class_date}T${a.start_time}`.localeCompare(`${b.class_date}T${b.start_time}`);
+  const upcoming = classes.filter((c) => !isPast(c)).sort(byDateTime);
+  const previous = classes.filter((c) => isPast(c)).sort((a, b) => byDateTime(b, a));
 
   function renderClassCard(cls: StudentOnlineClass) {
-    const canJoin = cls.status !== "cancelled" && cls.status !== "completed";
+    const canJoin = !isPast(cls) && (cls.status === "scheduled" || cls.status === "live");
     return (
       <div key={cls.id} className="rounded-lg border border-border bg-background p-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -96,10 +101,21 @@ export default function StudentOnlineClassesPage() {
         <button
           type="button"
           disabled={!canJoin}
-          onClick={() => handleJoin(cls.meeting_url)}
+          aria-label={`Join ${cls.subject_name} online class`}
+          onClick={() =>
+            setJoinError(
+              handleJoin(cls.meeting_url)
+                ? ""
+                : "This class has an invalid meeting link. Please contact your faculty."
+            )
+          }
           className="mt-3 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {cls.status === "cancelled" ? "Cancelled" : "Join Class"}
+          {cls.status === "cancelled"
+            ? "Cancelled"
+            : cls.status === "completed" || isPast(cls)
+              ? "Completed"
+              : "Join Class"}
         </button>
       </div>
     );
@@ -116,10 +132,22 @@ export default function StudentOnlineClassesPage() {
           </p>
         </div>
 
-        {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+        {error && (
+          <p role="alert" className="mb-4 text-sm text-danger">
+            {error}{" "}
+            <button
+              type="button"
+              onClick={() => { setLoading(true); setRefreshKey((k) => k + 1); }}
+              className="font-medium underline"
+            >
+              Retry
+            </button>
+          </p>
+        )}
+        {joinError && <p role="alert" className="mb-4 text-sm text-danger">{joinError}</p>}
 
         {loading ? (
-          <p className="text-sm text-muted">Loading online classes...</p>
+          <p role="status" className="text-sm text-muted">Loading online classes...</p>
         ) : (
           <>
             <div className="mb-8">
