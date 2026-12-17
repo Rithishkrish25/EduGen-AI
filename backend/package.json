@@ -6,11 +6,17 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
-    "migrate": "tsx src/utils/migrate.ts"
+    "start": "node dist/scripts/start.js",
+    "migrate": "tsx src/utils/migrate.ts",
+    "seed": "tsx src/scripts/seed.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "start:server": "node dist/server.js",
+    "migrate:prod": "node dist/utils/migrate.js",
+    "seed:prod": "node dist/scripts/seed.js"
   },
   "dependencies": {
     "@google/genai": "^2.16.0",
+    "@vercel/blob": "^2.9.0",
     "adm-zip": "^0.6.0",
     "bcrypt": "^5.1.1",
     "cookie-parser": "^1.4.6",
@@ -40,5 +46,8 @@
     "@types/pg": "^8.23.1",
     "tsx": "^4.16.2",
     "typescript": "^5.5.3"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

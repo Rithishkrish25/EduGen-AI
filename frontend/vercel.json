@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "framework": "nextjs",
+  "functions": {
+    "api/index.ts": {
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "installCommand": "npm ci && npm --prefix ../backend ci",
+  "rewrites": [
+    {
+      "destination": "/api/index.ts",
+      "source": "/api/(.*)"
+    }
+  ]
+}

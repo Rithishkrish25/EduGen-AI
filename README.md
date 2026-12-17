@@ -8,9 +8,12 @@ syllabus materials uploaded by staff.
 
 **Live demo:** https://edu-gen-ai-cyan.vercel.app
 
-> Note: AI features run on a locally hosted Ollama instance, so generation may
-> not be available in the public demo. The interface and workflows are fully
-> explorable.
+> The frontend and the Express API run in one Vercel project
+> (`frontend/api/index.ts` serves the backend as a serverless function),
+> with PostgreSQL on Neon. AI generation uses Gemini when
+> `GEMINI_API_KEY` is configured, or a local Ollama instance in
+> development; without either, the app still runs and Ask AI falls back
+> to keyword retrieval over approved materials.
 
 ## Highlights
 
@@ -29,20 +32,27 @@ syllabus materials uploaded by staff.
 ## Tech stack
 
 - **Frontend:** Next.js (App Router), TypeScript, Tailwind CSS
-- **Backend:** Node.js, Express.js, TypeScript
-- **Database:** PostgreSQL with plain SQL migrations (`database/`)
+- **Backend:** Node.js, Express.js, TypeScript (local server or Vercel serverless function)
+- **Database:** PostgreSQL (Neon in production) with plain SQL migrations (`database/`)
 - **Auth:** bcrypt password hashing, JWT in an HTTP-only cookie
-- **AI:** Ollama local REST API (embeddings + generation)
+- **AI:** Gemini API (production) or Ollama local REST API (development), embeddings + generation, with keyword-retrieval fallback
 - **PDF:** pdfkit, generated on demand
 
 ## Getting started
 
-Prerequisites: Node.js 20+, PostgreSQL 14+, and [Ollama](https://ollama.com)
-running locally.
+Prerequisites: Node.js 20+ and PostgreSQL 14+ (or a free Neon database).
+Ollama is optional for local AI; a Gemini API key works instead.
+
+```bash
+cd backend && npm ci && cp .env.example .env   # set DATABASE_URL, JWT_SECRET, FRONTEND_URL
+npm run migrate && npm run seed && npm run dev # API on :5000
+cd ../frontend && npm ci && npm run dev        # UI on :3000
+```
 
 Full setup — database creation, migration order, environment variables, Ollama
 models and first-admin creation — is documented step by step in
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Production deploy (Vercel +
+Neon, environment variables, migrate/seed commands) is section 82 there.
 
 ## Author
 

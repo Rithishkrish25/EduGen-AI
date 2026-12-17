@@ -5,7 +5,7 @@
 -- to allow non-destructive future extensibility without further migrations.
 
 ALTER TABLE subjects
-  ADD COLUMN subject_category VARCHAR(64) NULL;
+  ADD COLUMN IF NOT EXISTS subject_category VARCHAR(64) NULL;
 
 -- Index for potential future filtering queries
-CREATE INDEX idx_subjects_subject_category ON subjects(subject_category);
+CREATE INDEX IF NOT EXISTS idx_subjects_subject_category ON subjects(subject_category);
