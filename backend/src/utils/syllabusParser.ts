@@ -72,7 +72,7 @@ function stripAnnotations(value: string): string {
   return cleanText(
     value
       .replace(/\(\s*\d+\s*(?:hours?|hrs?)?\s*\)\s*$/i, "")
-      .replace(/\[\s*(?:CO|PO|PSO)\s*\d+\s*\]\s*$/i, "")
+      .replace(/[\[(]\s*(?:CO|PO|PSO)\s*-?\s*\d+\s*[\])]\s*$/i, "")
       .replace(/\b\d+\s*(?:hours?|hrs?)\s*$/i, "")
   );
 }

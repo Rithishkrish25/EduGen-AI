@@ -144,14 +144,19 @@ export function detectSyllabusFromText(text: string): SyllabusDetection {
 
 /** Honest state for formats whose text is extracted during processing. */
 export function syllabusProcessingDetection(
-  fileName: string
+  fileName: string,
+  demoMode = false
 ): SyllabusDetection {
   return {
     status: "processing",
     detectedUnitCount: null,
     detectedTopicCount: null,
     units: [],
-    message: `Syllabus "${fileName}" uploaded and processing: its text is extracted during document processing, after which the units and topics are detected for question-paper generation. (In Demo Mode, PDF/DOCX/PPTX text is not parsed in the browser — upload the TXT version to see unit detection instantly.)`,
+    message:
+      `Syllabus "${fileName}" uploaded and processing: its text is extracted during document processing, after which the units and topics are detected for question-paper generation.` +
+      (demoMode
+        ? " (In Demo Mode, PDF/DOCX/PPTX text is not parsed in the browser — upload the TXT version to see unit detection instantly.)"
+        : ""),
   };
 }
 

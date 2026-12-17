@@ -298,3 +298,85 @@ test("PDF syllabus extraction (pdf-parse) round-trips through the parser", async
   assert.equal(parsed.units.length, 5, JSON.stringify(parsed.units.map((u) => u.title)));
   assert.ok(parsed.units.every((unit) => unit.topics.length >= 1));
 });
+
+test("LibreOffice syllabus PDF extracted text detects 5 units (AD3501 regression)", () => {
+  // Fixture mirrors pdf.js extraction of the real uploaded
+  // AD3501-Deep-Learning-Syllabus.pdf (LibreOffice export): double
+  // spaces, "(CO1)" heading tags, one wrapped topic line. The old
+  // pdf-parse path rejected this file ("bad XRef entry") and the
+  // content-stream fallback returned glyph codes, so zero units
+  // were detected live.
+  const extracted = [
+    "AD3501 - DEEP LEARNING",
+    "Department:  Artificial Intelligence and Data Science (AIDS)",
+    "Year / Semester: III Year / V Semester",
+    "Regulation:  Anna University Regulation 2021",
+    "Credits: 3",
+    "COURSE OUTCOMES",
+    "CO1: Explain deep network basics, optimization and regularization concepts.",
+    "CO2: Design  and analyse convolutional neural networks for image tasks.",
+    "CO3: Apply recurrent neural networks and LSTM for sequence modelling.",
+    "CO4: Evaluate deep learning models using performance metrics and hyperparameter",
+    "tuning.",
+    "CO5: Explain autoencoders and generative models including VAE and GAN.",
+    "UNIT I - DEEP NETWORKS BASICS (CO1)",
+    "Linear Algebra: Scalars, Vectors, Matrices and Tensors",
+    "Probability  Distributions",
+    "Gradient-based Optimization",
+    "Machine Learning Basics: Capacity, Overfitting and Underfitting",
+    "Hyperparameters and Validation Sets",
+    "Estimators,  Bias and Variance",
+    "Stochastic Gradient Descent",
+    "Challenges Motivating Deep Learning",
+    "Deep Feedforward Networks",
+    "Regularization and Optimization",
+    "UNIT II - CONVOLUTIONAL NEURAL NETWORKS (CO2)",
+    "Convolution  Operation",
+    "Sparse Interactions, Parameter Sharing and Equivariance",
+    "Pooling",
+    "Convolution  Variants: Strided, Tiled, Transposed and Dilated Convolutions",
+    "CNN Learning: Nonlinearity Functions",
+    "Loss Functions and Regularization",
+    "Optimizers and Gradient Computation",
+    "UNIT III - RECURRENT NEURAL NETWORKS (CO3)",
+    "Unfolding Computational Graphs",
+    "RNN Design Patterns: Acceptor, Encoder, Transducer",
+    "Gradient Computation in RNN",
+    "Sequence Modelling Conditioned on Contexts",
+    "Bidirectional RNN and Sequence-to-Sequence RNN",
+    "Deep Recurrent Networks and Recursive Neural Networks",
+    "Long-Term Dependencies and Vanishing Gradient Problem",
+    "Leaky Units: Skip Connections and Dropout",
+    "Gated Architecture: LSTM",
+    "UNIT IV - MODEL EVALUATION (CO4)",
+    "Performance  Metrics: Accuracy, Precision, Recall, F1-Score, Confusion Matrix,",
+    "ROC and AUC",
+    "Baseline Models",
+    "Hyperparameters: Manual Hyperparameter Tuning",
+    "Automatic Hyperparameter Tuning",
+    "Grid Search  and Random Search",
+    "Debugging Strategies for Deep Learning Models",
+    "UNIT V - AUTOENCODERS AND GENERATIVE MODELS (CO5)",
+    "Autoencoders: Undercomplete Autoencoders",
+    "Regularized  Autoencoders",
+    "Stochastic Encoders and Decoders",
+    "Learning with Autoencoders",
+    "Deep Generative Models",
+    "Variational  Autoencoders (VAE)",
+    "Generative Adversarial Networks (GAN)",
+  ].join("\n");
+  const parsed = parseSyllabusText(extracted);
+  assert.equal(parsed.units.length, 5);
+  assert.deepEqual(parsed.units.map((u) => u.unitNumber), [1, 2, 3, 4, 5]);
+  assert.match(parsed.units[0].title, /DEEP NETWORKS BASICS/i);
+  assert.doesNotMatch(parsed.units[0].title, /CO1/);
+  assert.match(parsed.units[1].title, /CONVOLUTIONAL/i);
+  assert.match(parsed.units[4].title, /AUTOENCODERS/i);
+  for (const unit of parsed.units) {
+    assert.ok(unit.topics.length >= 5, `unit ${unit.unitNumber} topics`);
+  }
+  const allTopics = parsed.units.flatMap((u) => u.topics.map((t) => t.name)).join(" | ");
+  assert.match(allTopics, /Stochastic Gradient Descent/);
+  assert.match(allTopics, /Pooling/);
+  assert.match(allTopics, /LSTM/);
+});

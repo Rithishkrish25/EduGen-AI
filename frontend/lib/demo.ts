@@ -98,7 +98,7 @@ function demoDocumentUpload(
       message = detection.message;
     } else {
       // PDF/DOCX/PPTX: text extraction happens during processing.
-      const detection = syllabusProcessingDetection(fileName);
+      const detection = syllabusProcessingDetection(fileName, true);
       syllabusDetection = detection;
       processingStatus = "processing";
       message = detection.message;

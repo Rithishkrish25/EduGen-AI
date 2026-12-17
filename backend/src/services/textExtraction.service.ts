@@ -85,7 +85,97 @@ function extractPdfTextFallback(buffer: Buffer): string {
   return lines.join("\n");
 }
 
+/**
+ * Primary PDF extraction with pdf.js (pdfjs-dist). The legacy pdf-parse
+ * bundle rejects many current PDFs (LibreOffice / Word exports with
+ * xref streams: "bad XRef entry"), and the content-stream fallback
+ * then returns subset-font glyph codes instead of readable text, which
+ * made syllabus unit detection fail. pdf.js reads those files and
+ * applies the embedded ToUnicode maps correctly.
+ */
+async function extractPdfWithPdfJs(buffer: Buffer): Promise<ExtractionResult> {
+  // pdfjs-dist is ESM-only; load it through a real dynamic import so
+  // the CommonJS build does not turn it into require().
+  const dynamicImport = new Function(
+    "specifier",
+    "return import(specifier)"
+  ) as (specifier: string) => Promise<any>;
+  const pdfjs = await dynamicImport("pdfjs-dist/legacy/build/pdf.mjs");
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    useSystemFonts: true,
+    isEvalSupported: false,
+  });
+  const doc = await loadingTask.promise;
+  try {
+    const pageTexts: string[] = [];
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
+      const page = await doc.getPage(pageNumber);
+      const textContent = await page.getTextContent();
+      let text = "";
+      let lastY: number | null = null;
+      for (const item of textContent.items as Array<
+        PdfTextItem & { hasEOL?: boolean }
+      >) {
+        if (typeof item.str !== "string") continue;
+        const y = item.transform?.[5];
+        if (
+          typeof y === "number" &&
+          lastY !== null &&
+          Math.abs(y - lastY) > 2 &&
+          text.length > 0 &&
+          !text.endsWith("\n")
+        ) {
+          text += "\n";
+        } else if (
+          text.length > 0 &&
+          !text.endsWith("\n") &&
+          !text.endsWith(" ") &&
+          item.str.length > 0 &&
+          !item.str.startsWith(" ")
+        ) {
+          text += " ";
+        }
+        text += item.str;
+        if (item.hasEOL && !text.endsWith("\n")) text += "\n";
+        if (typeof y === "number") lastY = y;
+      }
+      pageTexts.push(text);
+    }
+    return {
+      segments: pageTexts.map((text, index) => ({
+        text,
+        pageNumber: index + 1,
+        slideNumber: null,
+      })),
+      pageCount: pageTexts.length,
+    };
+  } finally {
+    await loadingTask.destroy().catch(() => undefined);
+  }
+}
+
+/** Fraction of characters that look like real text, not glyph codes. */
+function readableRatio(text: string): number {
+  if (!text) return 0;
+  const readable = text.replace(/[^\x09\x0A\x0D\x20-\x7E -￿]/g, "").length;
+  return readable / text.length;
+}
+
 async function extractPdf(buffer: Buffer): Promise<ExtractionResult> {
+  try {
+    const result = await extractPdfWithPdfJs(buffer);
+    if (result.segments.some((segment) => segment.text.trim().length > 0)) {
+      return result;
+    }
+    throw new Error("pdf.js extracted no text");
+  } catch (pdfJsError) {
+    console.warn(
+      "[TextExtraction] pdf.js extraction failed; trying pdf-parse:",
+      pdfJsError instanceof Error ? pdfJsError.message : pdfJsError
+    );
+  }
+
   const pageTexts: string[] = [];
 
   try {
@@ -113,7 +203,12 @@ async function extractPdf(buffer: Buffer): Promise<ExtractionResult> {
     });
   } catch (error) {
     const fallbackText = extractPdfTextFallback(buffer);
-    if (!fallbackText.trim()) throw error;
+    // Subset-font PDFs yield glyph codes here, not text; returning
+    // that garbage made downstream parsers fail confusingly. Only
+    // accept the fallback when it actually looks like readable text.
+    if (!fallbackText.trim() || readableRatio(fallbackText) < 0.85) {
+      throw error;
+    }
     console.warn(
       "[TextExtraction] pdf-parse failed; used content-stream fallback:",
       error instanceof Error ? error.message : error
