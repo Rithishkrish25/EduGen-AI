@@ -116,6 +116,10 @@ export interface SubjectRow {
   created_at: string;
   updated_at: string;
   subject_category: string | null; // stored as VARCHAR(64), validated against SubjectCategory union at the application layer
+  approval_status: "approved" | "pending_approval" | "rejected";
+  rejection_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
 }
 
 export interface SubjectWithRelationsRow extends SubjectRow {
@@ -636,6 +640,10 @@ export type AuditAction =
   | "academic_year_updated"
   | "semester_updated"
   | "subject_created"
+  | "subject_approval_requested"
+  | "subject_assignment_requested"
+  | "subject_approved"
+  | "subject_rejected"
   | "subject_updated"
   | "staff_assignment_created"
   | "staff_assignment_status_changed"

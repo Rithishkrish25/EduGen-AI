@@ -553,6 +553,10 @@ export interface Subject {
   semester_name: string;
   academic_year_name: string;
   subject_category: string | null;
+  approval_status?: "approved" | "pending_approval" | "rejected";
+  rejection_reason?: string | null;
+  assignment_request_status?: "pending_approval" | "approved" | "rejected" | null;
+  assignment_request_reason?: string | null;
 }
 
 export interface SubjectInput {
@@ -734,6 +738,75 @@ export async function listMySubjects(): Promise<{
   subjects: Subject[];
 }> {
   return request("/staff/subjects");
+}
+
+export interface SubjectRequestInput {
+  subjectCode: string;
+  subjectName: string;
+  description?: string;
+  departmentId: string;
+  semesterId: string;
+  credits: number;
+}
+
+export async function requestMySubject(
+  input: SubjectRequestInput
+): Promise<{
+  success: boolean;
+  kind: "new_subject" | "assignment";
+  status: "pending_approval";
+  subject: Subject;
+  message: string;
+}> {
+  return request("/staff/subjects/request", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export interface PendingSubjectApproval {
+  id: string;
+  kind: "new_subject" | "assignment";
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  department_name: string;
+  department_code: string;
+  semester_number: number;
+  semester_name: string;
+  credits: number;
+  staff_id: string;
+  staff_full_name: string;
+  staff_email: string;
+  requested_at: string;
+}
+
+export async function listPendingSubjectApprovals(): Promise<{
+  success: boolean;
+  requests: PendingSubjectApproval[];
+}> {
+  return request("/admin/subject-approvals");
+}
+
+export async function approveSubjectRequest(
+  id: string,
+  kind: "new_subject" | "assignment"
+): Promise<{ success: boolean; subject: Subject; message: string }> {
+  return request(`/admin/subject-approvals/${id}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ kind }),
+  });
+}
+
+export async function rejectSubjectRequest(
+  id: string,
+  kind: "new_subject" | "assignment",
+  reason?: string
+): Promise<{ success: boolean; subject: Subject; message: string }> {
+  return request(`/admin/subject-approvals/${id}/reject`, {
+    method: "POST",
+    body: JSON.stringify({ kind, reason }),
+  });
 }
 
 export async function getMySubject(

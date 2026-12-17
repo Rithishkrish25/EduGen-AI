@@ -227,7 +227,17 @@ export function useCreateQuestionPaper() {
           return;
         }
 
-        setSubjects(subjectData.subjects);
+        // Only admin-approved, assigned subjects can be used for papers;
+        // pending/rejected subject requests stay out of this dropdown.
+        setSubjects(
+          subjectData.subjects.filter(
+            (subject) =>
+              subject.approval_status !== "pending_approval" &&
+              subject.approval_status !== "rejected" &&
+              subject.assignment_request_status !== "pending_approval" &&
+              subject.assignment_request_status !== "rejected"
+          )
+        );
 
         /*
          * Prefill the paper-specific faculty display name from the

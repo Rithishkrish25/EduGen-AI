@@ -51,6 +51,7 @@ import {
 import { computeQuestionPaperQualityReport } from "../services/questionPaperQuality.service";
 import { sendPdfBuffer } from "../services/pdf.service";
 import { getSubjectRawById } from "../services/subject.service";
+import { canGenerateQuestionPaper } from "../utils/subjectApprovalDecision";
 import {
   ConflictError,
   ForbiddenError,
@@ -1605,6 +1606,17 @@ export async function generateQuestionPapersHandler(
           "Subject not found",
       });
 
+      return;
+    }
+
+    if (!canGenerateQuestionPaper(subject.approval_status)) {
+      res.status(403).json({
+        success: false,
+        message:
+          subject.approval_status === "pending_approval"
+            ? "This subject is waiting for admin approval. You can generate question papers after the admin accepts it."
+            : "This subject was not approved by the admin, so question papers cannot be generated for it.",
+      });
       return;
     }
 

@@ -59,6 +59,11 @@ import {
   setUserStatusHandler,
 } from "../controllers/userManagement.controller";
 import { postBulkAccountsHandler } from "../controllers/bulkAccounts.controller";
+import {
+  approveSubjectRequestHandler,
+  listPendingSubjectApprovalsHandler,
+  rejectSubjectRequestHandler,
+} from "../controllers/subjectApproval.controller";
 import { authenticate, requireRole } from "../middleware/auth.middleware";
 
 const router = Router();
@@ -88,6 +93,9 @@ router.get("/subjects/:id", getSubjectHandler);
 router.put("/subjects/:id", updateSubjectHandler);
 router.patch("/subjects/:id/status", setSubjectStatusHandler);
 router.get("/subjects/:subjectId/readiness", getAdminSubjectReadinessHandler);
+router.get("/subject-approvals", listPendingSubjectApprovalsHandler);
+router.post("/subject-approvals/:id/approve", approveSubjectRequestHandler);
+router.post("/subject-approvals/:id/reject", rejectSubjectRequestHandler);
 
 router.get("/staff", listStaffHandler);
 router.get("/staff-assignments", listStaffAssignmentsHandler);

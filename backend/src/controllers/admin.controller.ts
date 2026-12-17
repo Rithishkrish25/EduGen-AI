@@ -759,6 +759,18 @@ export async function setSubjectStatusHandler(
       return;
     }
 
+    if (isActive) {
+      const existing = await getSubjectRawById(id);
+      if (existing && existing.approval_status !== "approved") {
+        res.status(400).json({
+          success: false,
+          message:
+            "This subject is waiting for approval. Use Approve in Subject approvals instead.",
+        });
+        return;
+      }
+    }
+
     const subject = await setSubjectStatus(id, isActive);
     if (!subject) {
       res.status(404).json({ success: false, message: "Subject not found" });

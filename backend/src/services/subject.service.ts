@@ -10,6 +10,7 @@ import {
 
 const JOIN_COLUMNS = `sub.id, sub.subject_code, sub.subject_name, sub.description, sub.credits,
   sub.is_active, sub.department_id, sub.semester_id, sub.created_by, sub.created_at, sub.updated_at,
+  sub.approval_status, sub.rejection_reason, sub.reviewed_by, sub.reviewed_at,
   d.name AS department_name, d.code AS department_code,
   sem.semester_number, sem.name AS semester_name, ay.name AS academic_year_name, sub.subject_category`;
 
@@ -108,7 +109,8 @@ export async function getSubjectWithRelationsById(
 export async function getSubjectRawById(id: string): Promise<SubjectRow | null> {
   const result = await pool.query<SubjectRow>(
     `SELECT id, subject_code, subject_name, description, department_id, semester_id,
-            credits, is_active, created_by, created_at, updated_at
+            credits, is_active, created_by, created_at, updated_at, subject_category,
+            approval_status, rejection_reason, reviewed_by, reviewed_at
      FROM subjects WHERE id = $1`,
     [id]
   );
@@ -188,13 +190,36 @@ export async function setSubjectStatus(
   return getSubjectWithRelationsById(id);
 }
 
+export type StaffSubjectResponse = SubjectResponse & {
+  assignment_request_status: "pending_approval" | "approved" | "rejected" | null;
+  assignment_request_reason: string | null;
+};
+
 export async function listSubjectsForStaff(
   staffId: string
-): Promise<SubjectResponse[]> {
-  const result = await pool.query<SubjectWithRelationsRow>(
-    `SELECT ${JOIN_COLUMNS} ${JOINS}
-     JOIN staff_subject_assignments ssa ON ssa.subject_id = sub.id
-     WHERE ssa.staff_id = $1 AND ssa.is_active = TRUE
+): Promise<StaffSubjectResponse[]> {
+  // Assigned subjects, plus subjects this staff added that are still
+  // pending/rejected, plus existing subjects they asked to be assigned to.
+  const result = await pool.query<
+    SubjectWithRelationsRow & {
+      assignment_request_status: StaffSubjectResponse["assignment_request_status"];
+      assignment_request_reason: string | null;
+    }
+  >(
+    `SELECT ${JOIN_COLUMNS},
+       sar.status AS assignment_request_status,
+       sar.rejection_reason AS assignment_request_reason
+     ${JOINS}
+     LEFT JOIN staff_subject_assignments ssa
+       ON ssa.subject_id = sub.id AND ssa.staff_id = $1 AND ssa.is_active = TRUE
+     LEFT JOIN LATERAL (
+       SELECT status, rejection_reason FROM subject_assignment_requests
+       WHERE staff_id = $1 AND subject_id = sub.id
+       ORDER BY created_at DESC LIMIT 1
+     ) sar ON TRUE
+     WHERE ssa.id IS NOT NULL
+        OR (sub.created_by = $1 AND sub.approval_status IN ('pending_approval', 'rejected'))
+        OR sar.status IN ('pending_approval', 'rejected')
      ORDER BY sub.subject_name ASC`,
     [staffId]
   );

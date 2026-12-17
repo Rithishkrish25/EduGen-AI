@@ -10,9 +10,13 @@ import RequireRole from "@/components/RequireRole";
 import StatusBadge from "@/components/StatusBadge";
 import {
   ApiError,
+  approveSubjectRequest,
   createSubject,
   Department,
   listDepartments,
+  listPendingSubjectApprovals,
+  PendingSubjectApproval,
+  rejectSubjectRequest,
   listSemesters,
   listSubjects,
   Semester,
@@ -60,6 +64,10 @@ export default function SubjectsPage() {
   const [formError, setFormError] = useState("");
   const [formLoading, setFormLoading] = useState(false);
 
+  const [pendingApprovals, setPendingApprovals] = useState<PendingSubjectApproval[]>([]);
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+
   const [statusTarget, setStatusTarget] = useState<Subject | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
 
@@ -98,6 +106,52 @@ export default function SubjectsPage() {
       active = false;
     };
   }, [page, departmentFilter, semesterFilter, appliedSearch, refreshKey]);
+
+  function loadApprovals() {
+    listPendingSubjectApprovals()
+      .then((result) => setPendingApprovals(result.requests))
+      .catch(() => setPendingApprovals([]));
+  }
+
+  useEffect(() => {
+    loadApprovals();
+  }, [refreshKey]);
+
+  async function handleApprove(request: PendingSubjectApproval) {
+    setApprovalBusyId(request.id);
+    setError("");
+    setMessage("");
+    try {
+      const result = await approveSubjectRequest(request.id, request.kind);
+      setMessage(result.message);
+      loadApprovals();
+      refetch();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to approve subject");
+    } finally {
+      setApprovalBusyId(null);
+    }
+  }
+
+  async function handleReject(request: PendingSubjectApproval) {
+    setApprovalBusyId(request.id);
+    setError("");
+    setMessage("");
+    try {
+      const result = await rejectSubjectRequest(
+        request.id,
+        request.kind,
+        rejectReasons[request.id]?.trim() || undefined
+      );
+      setMessage(result.message);
+      loadApprovals();
+      refetch();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to reject subject");
+    } finally {
+      setApprovalBusyId(null);
+    }
+  }
 
   function refetch() {
     setLoading(true);
@@ -223,6 +277,80 @@ export default function SubjectsPage() {
       <DashboardLayout role="Admin" title="Subjects" links={ADMIN_LINKS}>
         {message && <p className="mb-4 text-sm text-success">{message}</p>}
         {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+
+        <section className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-5">
+          <h2 className="text-base font-semibold text-foreground">
+            Subject approvals{" "}
+            <span className="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-medium text-amber-900">
+              {pendingApprovals.length} pending
+            </span>
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            Subjects added by staff, and staff requests for existing subjects.
+            Approve to activate and assign the subject to that staff.
+          </p>
+          {pendingApprovals.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">No pending subject approvals.</p>
+          ) : (
+            <div className="mt-4 flex flex-col gap-3">
+              {pendingApprovals.map((request) => (
+                <div
+                  key={`${request.kind}-${request.id}`}
+                  className="rounded-md border border-border bg-background p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="font-medium text-foreground">
+                        {request.subject_code} — {request.subject_name}
+                        <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                          {request.kind === "new_subject"
+                            ? "New subject"
+                            : "Assignment request"}
+                        </span>
+                      </p>
+                      <p className="mt-1 text-sm text-muted">
+                        {request.department_code} · {request.semester_name} ·{" "}
+                        {request.credits} credits
+                      </p>
+                      <p className="text-sm text-muted">
+                        Requested by {request.staff_full_name} ({request.staff_email})
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={approvalBusyId === request.id}
+                        onClick={() => handleApprove(request)}
+                        className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={approvalBusyId === request.id}
+                        onClick={() => handleReject(request)}
+                        className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    value={rejectReasons[request.id] ?? ""}
+                    onChange={(e) =>
+                      setRejectReasons({
+                        ...rejectReasons,
+                        [request.id]: e.target.value,
+                      })
+                    }
+                    placeholder="Reason if rejecting (optional, shown to staff)"
+                    className="mt-3 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
         {showForm && (
           <form

@@ -79,6 +79,7 @@ import {
   updateOnlineClassHandler,
 } from "../controllers/onlineClass.controller";
 import { getGenerationStatusHandler } from "../controllers/aiUsageAdmin.controller";
+import { requestMySubjectHandler } from "../controllers/subjectApproval.controller";
 import { authenticate, requireRole } from "../middleware/auth.middleware";
 
 const router = Router();
@@ -86,6 +87,7 @@ const router = Router();
 router.use(authenticate, requireRole("staff", "admin"));
 
 router.get("/subjects", listMySubjectsHandler);
+router.post("/subjects/request", requestMySubjectHandler);
 router.get("/subjects/:subjectId", getMySubjectHandler);
 router.get("/subjects/:subjectId/readiness", getStaffSubjectReadinessHandler);
 

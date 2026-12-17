@@ -61,12 +61,16 @@ export async function getMySubjectHandler(
       return;
     }
 
-    await ensureSubjectAccess(req, subjectId);
-
     const subject = await getSubjectWithRelationsById(subjectId);
     if (!subject) {
       res.status(404).json({ success: false, message: "Subject not found" });
       return;
+    }
+
+    // Assigned staff/admin can open it; the staff who added a still
+    // pending/rejected subject can also view it (read-only until approved).
+    if (req.user!.role !== "admin" && subject.created_by !== req.user!.id) {
+      await ensureSubjectAccess(req, subjectId);
     }
 
     res.json({ success: true, subject });
