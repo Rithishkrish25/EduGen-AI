@@ -441,7 +441,7 @@ export function demoResponse(path: string, options: RequestInit = {}): unknown {
 
   /* Staff assignments (assignmentApi) */
   if (clean === "/staff/assignments/parse-student-pdf")
-    return { students: [{ registerNumber: "DEMO-2026-001", name: "Aarav Sharma" }], truncated: false, total: 1 };
+    return { students: [{ registerNumber: "DEMO-2026-001", name: "Aarav Sharma" }], truncated: false, total: 1, source: "text" };
   if (/^\/staff\/assignments\/[^/]+\/papers\/[^/]+$/.test(clean))
     return { success: true, paper: { id: seg[4], assignmentId: seg[2], studentUserId: "demo-student", studentName: "Aarav Sharma", registerNumber: "DEMO-2026-001", paperIndex: 1, totalQuestions: 5, succeededQuestions: 5, failedQuestions: 0, questions: questionBank.map((q, i) => ({ id: `demo-paper-q-${i + 1}`, paperId: seg[4], questionIndex: i + 1, unitId: "demo-sub-ml-unit-1", unitTitle: "Deep Networks Basics", questionType: q.question_type, marks: q.marks, questionText: q.question_text, generationStatus: "success", failureReason: null })) } };
   if (/^\/staff\/assignments\/[^/]+\/papers$/.test(clean))

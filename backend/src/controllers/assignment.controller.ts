@@ -29,8 +29,13 @@ import { buildPdfZip, buildDocxZip } from "../services/assignmentZip.service";
 import { sanitizeFilename } from "../services/pdf.service";
 import { streamConsolidatedPdf } from "../services/assignmentConsolidatedPdf.service";
 import { streamConsolidatedDocx } from "../services/assignmentConsolidatedDocx.service";
-import pdfParse from "pdf-parse";
 import multer from "multer";
+import { extractPdfPositionedItems } from "../services/textExtraction.service";
+import { ocrStudentListItems } from "../services/studentListOcr.service";
+import {
+  parseStudentRows,
+  PositionedTextItem,
+} from "../utils/studentListPdf";
 
 /* -------------------------------------------------------------------------- */
 /* Task 9.1 — CRUD handlers                                                   */
@@ -585,20 +590,15 @@ const memUpload = multer({
 /**
  * Parse a student-list PDF and return extracted ManualStudentEntry records.
  *
- * Strategy: anchor on serial-number items, then gather register-number
- * and name items within a ±8pt vertical tolerance window around each
- * serial's y-coordinate. This handles the common PDF rendering pattern
- * where serial, register, and name items in the same visual row have
- * slightly different y-coordinates (1–4pt apart).
+ * Text-based PDFs are read with pdf.js positioned items (the same
+ * extractor syllabus upload uses — the old pdf-parse path rejected
+ * current Word/LibreOffice exports). Scanned/image-only PDFs have no
+ * text layer at all, so they fall back to OCR (tesseract.js) over the
+ * embedded page images; the response then carries `source: "ocr"` so
+ * the UI can ask staff to check every row in the preview.
  *
- * Column classification is done by x-coordinate:
- *   Serial column:    x ≈ 130–155  (detected automatically)
- *   Register column:  x ≈ 155–235  (between serial and name columns)
- *   Name column:      x ≈ 235+     (detected as the large x-gap threshold)
- *
- * Register numbers may be split across multiple text items (PDF artifact);
- * they are merged by concatenating fragments sorted by x.
- * Names are joined with spaces sorted by x.
+ * Row reconstruction (serial-anchored and register-anchored strategies)
+ * lives in utils/studentListPdf.
  */
 export function parseStudentPdfHandler(
   req: Request,
@@ -618,261 +618,62 @@ export function parseStudentPdfHandler(
         return;
       }
 
-      // ── Step 1: extract all positioned text items ─────────────────────────
-
-      interface TextItem { str: string; x: number; y: number; page: number; }
-
-      const allItems: TextItem[] = [];
-      let pageIndex = 0;
-
+      // ── Step 1: text layer via pdf.js ─────────────────────────────────────
+      let textItems: PositionedTextItem[] = [];
       try {
-        await pdfParse(file.buffer, {
-          pagerender: async (pageData: any) => {
-            const pg = pageIndex++;
-            const content = await pageData.getTextContent();
-            for (const item of (content.items as any[])) {
-              const str: string = (item.str ?? '').trim();
-              if (!str) continue;
-              const x: number = Array.isArray(item.transform) ? Math.round(item.transform[4]) : 0;
-              const y: number = Array.isArray(item.transform) ? Math.round(item.transform[5]) : 0;
-              allItems.push({ str, x, y, page: pg });
-            }
-            return '';
-          },
-        });
+        textItems = await extractPdfPositionedItems(file.buffer);
       } catch {
         res.status(422).json({
           success: false,
-          message: 'Could not read the PDF. It may be password-protected or image-only (scanned). Please use a text-based PDF or the CSV/Paste option.',
+          message: 'Could not read the PDF. It may be password-protected or corrupted. Please use the CSV template or Paste option.',
         });
         return;
       }
 
-      if (allItems.length === 0) {
-        res.status(422).json({
-          success: false,
-          message: 'No text could be extracted from this PDF. It may be a scanned/image-only document.',
-        });
-        return;
-      }
+      let result = parseStudentRows(textItems);
+      let source: 'text' | 'ocr' = 'text';
 
-      // ── Step 2: detect serial items ───────────────────────────────────────
-      // Serial numbers: 1–3 digit integers, optionally followed by "."
-      // They appear in the leftmost column (smallest x values).
-
-      const SERIAL_RE = /^\d{1,3}\.?$/;
-      function looksLikeSerial(s: string): boolean {
-        return SERIAL_RE.test(s.trim().replace(/\.$/, ''));
-      }
-
-      const serialItems = allItems.filter(it => looksLikeSerial(it.str));
-
-      if (serialItems.length === 0) {
-        res.status(422).json({
-          success: false,
-          message: 'Could not locate serial numbers in this PDF. Please use the CSV/Paste option.',
-        });
-        return;
-      }
-
-      // Compute median x of serial items to determine serial column centre
-      const serialXs = serialItems.map(it => it.x).sort((a, b) => a - b);
-      const serialXMid = serialXs[Math.floor(serialXs.length / 2)];
-
-      // Only keep serial items that are in the serial column (within 30pt of median)
-      const validSerialItems = serialItems.filter(it => Math.abs(it.x - serialXMid) <= 30);
-
-      // ── Step 3: determine column boundaries ──────────────────────────────
-      // Non-serial items to the right of the serial column.
-      // Find the large x-gap between the register column and name column.
-
-      const nonSerialItems = allItems.filter(
-        it => !looksLikeSerial(it.str) && it.x > serialXMid + 8
-      );
-      const nonSerialXsSorted = [...new Set(nonSerialItems.map(it => it.x))].sort((a, b) => a - b);
-
-      // Find largest gap among x-values to separate register and name columns
-      let maxGap = 0;
-      let gapAfterX = nonSerialXsSorted[0] ?? (serialXMid + 80);
-      for (let i = 1; i < nonSerialXsSorted.length; i++) {
-        const gap = nonSerialXsSorted[i] - nonSerialXsSorted[i - 1];
-        if (gap > maxGap) {
-          maxGap = gap;
-          gapAfterX = nonSerialXsSorted[i - 1];
+      // ── Step 2: scanned/image-only fallback — OCR the page images ────────
+      if (result.students.length === 0) {
+        let ocr: Awaited<ReturnType<typeof ocrStudentListItems>> | null = null;
+        try {
+          ocr = await ocrStudentListItems(file.buffer);
+        } catch (ocrError) {
+          console.warn(
+            '[Assignment] Student-list OCR failed:',
+            ocrError instanceof Error ? ocrError.message : ocrError
+          );
         }
-      }
 
-      // Name column starts just past this gap; register column is between serial and name
-      // If the detected gap is too small (< 15pt), use a generous fixed offset
-      const nameColX = maxGap >= 15
-        ? gapAfterX + Math.round(maxGap * 0.4)
-        : serialXMid + 120;
-
-      const regColMinX  = serialXMid + 8;   // right edge of serial column
-      const regColMaxX  = nameColX - 1;     // left edge of name column
-
-      // ── Step 4: build student rows using registerY as the authoritative anchor ──
-      //
-      // Algorithm:
-      //   A. For each valid serial item, find its corresponding register-number
-      //      token(s) within Y_TOL_REG of the serial's y. Use those tokens to
-      //      compute a registerY (mean y of the register fragments for that row).
-      //   B. Collect ALL name-column items across the entire page.
-      //   C. For each name item, assign it to the student whose registerY is
-      //      closest — "nearest-row" assignment.  Apply a maximum distance cap
-      //      (NAME_MAX_DIST) so footer/header text far from all rows is dropped.
-      //   D. Each name item belongs to exactly one student (nearest wins; ties
-      //      broken by lower serial number).
-      //
-      // This is more robust than serialY ±8pt exclusive-claiming because:
-      //   • Register numbers are rendered within 1–4pt of the serial in y.
-      //   • Name fragments for the same row cluster tightly around that y.
-      //   • Nearest-row assignment is deterministic — no ordering dependency.
-
-      const Y_TOL_REG  = 8;   // tolerance for matching register tokens to their serial
-      const NAME_MAX_DIST = 10; // max |dy| for a name item to be assigned to any row
-
-      interface StudentRow {
-        serial:    number;
-        page:      number;
-        serialY:   number;
-        registerY: number;        // authoritative anchor for name assignment
-        regTokens: TextItem[];
-        nameTokens: TextItem[];   // filled in pass B
-      }
-
-      // ── Pass A: pair each serial with its register tokens ──────────────────
-      const sortedSerialItems = [...validSerialItems].sort((a, b) =>
-        a.page !== b.page ? a.page - b.page : b.y - a.y  // top-to-bottom
-      );
-
-      const studentRows: StudentRow[] = [];
-      const seenSerials = new Set<number>();
-
-      for (const si of sortedSerialItems) {
-        const serialNum = parseInt(si.str.replace(/\.$/, ''), 10);
-        if (isNaN(serialNum) || serialNum < 1 || serialNum > 9999) continue;
-        if (seenSerials.has(serialNum)) continue;
-        seenSerials.add(serialNum);
-
-        // Find register tokens: same page, within Y_TOL_REG of this serial's y,
-        // in the register column x-range.
-        const regCandidates = allItems.filter(
-          it =>
-            it.page === si.page &&
-            it !== si &&
-            Math.abs(it.y - si.y) <= Y_TOL_REG &&
-            it.x >= regColMinX &&
-            it.x <= regColMaxX
-        );
-
-        // registerY = mean y of the register fragments (or fall back to serialY)
-        const registerY =
-          regCandidates.length > 0
-            ? regCandidates.reduce((sum, it) => sum + it.y, 0) / regCandidates.length
-            : si.y;
-
-        studentRows.push({
-          serial:    serialNum,
-          page:      si.page,
-          serialY:   si.y,
-          registerY,
-          regTokens: regCandidates,
-          nameTokens: [],
-        });
-      }
-
-      if (studentRows.length === 0) {
-        res.status(422).json({
-          success: false,
-          message: 'No student rows could be reconstructed from this PDF. Please use the CSV/Paste option.',
-        });
-        return;
-      }
-
-      // Sort by serial number for consistent output
-      studentRows.sort((a, b) => a.serial - b.serial);
-
-      // ── Pass B: assign every name-column item to its nearest registerY ──────
-      // Collect all name-column items from pages that have student rows.
-      const pagesWithRows = new Set(studentRows.map(r => r.page));
-      const allNameItems = allItems.filter(
-        it => pagesWithRows.has(it.page) && it.x > nameColX
-      );
-
-      for (const nameItem of allNameItems) {
-        // Only consider rows on the same page
-        const candidates = studentRows.filter(r => r.page === nameItem.page);
-        if (candidates.length === 0) continue;
-
-        // Find the row whose registerY is closest to this item's y
-        let bestRow: StudentRow | null = null;
-        let bestDist = Infinity;
-        for (const row of candidates) {
-          const dist = Math.abs(nameItem.y - row.registerY);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestRow = row;
+        if (ocr && ocr.items.length > 0) {
+          const ocrResult = parseStudentRows(ocr.items, { preferRegister: true });
+          if (ocrResult.students.length > 0) {
+            result = ocrResult;
+            source = 'ocr';
           }
         }
 
-        // Only assign if within the maximum distance cap
-        if (bestRow !== null && bestDist <= NAME_MAX_DIST) {
-          bestRow.nameTokens.push(nameItem);
+        if (result.students.length === 0) {
+          const scanned = textItems.length === 0;
+          res.status(422).json({
+            success: false,
+            message: scanned
+              ? 'This PDF is a scanned image with no text layer, and OCR could not read a student table from it. Please upload a clearer scan, or use the CSV template / Paste option.'
+              : 'No student rows (register number + name) could be detected in this PDF. Please check the table format, or use the CSV template / Paste option.',
+          });
+          return;
         }
       }
 
-      // ── Step 5: build final entries ───────────────────────────────────────
-
-      interface ParsedEntry { registerNumber: string; name: string }
-      const entries: ParsedEntry[] = [];
-      const problemRows: number[] = [];
-
-      for (const row of studentRows) {
-        // Register: sort fragments by x, concatenate, strip whitespace
-        const regRaw = row.regTokens
-          .sort((a, b) => a.x - b.x)
-          .map(it => it.str)
-          .join('')
-          .replace(/\s/g, '')
-          .toUpperCase();
-
-        // Name: sort fragments by x, join with single space
-        const name = row.nameTokens
-          .sort((a, b) => a.x - b.x)
-          .map(it => it.str)
-          .join(' ')
-          .trim();
-
-        if (!regRaw || !name) {
-          problemRows.push(row.serial);
-          continue;
-        }
-
-        entries.push({ registerNumber: regRaw, name });
-      }
-
-      if (entries.length === 0) {
-        res.status(422).json({
-          success: false,
-          message: problemRows.length > 0
-            ? `Could not extract register number or name for serial(s): ${problemRows.join(', ')}. Please verify the PDF or use CSV/Paste.`
-            : 'No student entries could be detected. Please use the CSV/Paste option.',
-        });
-        return;
-      }
-
-      const truncated = entries.length > 500;
-      const students  = entries.slice(0, 500);
-
+      const truncated = result.students.length > 500;
       res.json({
         success: true,
-        students,
+        students: result.students.slice(0, 500),
         truncated,
-        total:       entries.length,
-        problemRows: problemRows.length > 0 ? problemRows : undefined,
+        total: result.students.length,
+        source,
+        problemRows: result.problemRows.length > 0 ? result.problemRows : undefined,
       });
-
     } catch (error) {
       handleKnownError(error, res, next);
     }

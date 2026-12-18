@@ -2,6 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import {
+  CardField,
+  CardFields,
+  MobileCard,
+  MobileCardHeader,
+  MobileCardList,
+} from "@/components/MobileCards";
 import RequireRole from "@/components/RequireRole";
 import {
   EmptyState,
@@ -14,6 +21,23 @@ import { SubjectOption, SubjectSelect, toSubjectOptions } from "@/components/Pha
 import { ApiError, listMySubjects } from "@/lib/api";
 import { StaffGradebook, getStaffGradebook } from "@/lib/phase2Api";
 import { STAFF_LINKS } from "@/lib/staffNav";
+
+function PercentageBadge({ percentage }: { percentage: number | null }) {
+  if (percentage === null) return <span className="text-muted">—</span>;
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+        percentage >= 75
+          ? "border-success/30 bg-success/10 text-success"
+          : percentage >= 50
+            ? "border-accent/40 bg-accent/10 text-accent-hover"
+            : "border-danger/30 bg-danger/10 text-danger"
+      }`}
+    >
+      {Math.round(percentage)}%
+    </span>
+  );
+}
 
 function formatMarks(value: number | null): string {
   if (value === null) return "—";
@@ -161,7 +185,8 @@ export default function StaffGradebookPage() {
         ) : visibleRows.length === 0 ? (
           <EmptyState title="No matching students" description="Try a different name or register number." />
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-border bg-background">
+          <>
+          <div className="hidden overflow-x-auto rounded-lg border border-border bg-background md:block">
             <table className="min-w-full border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border bg-surface-muted/70 text-left">
@@ -209,21 +234,7 @@ export default function StaffGradebookPage() {
                       <span className="font-normal text-muted"> / {row.maxTotal}</span>
                     </td>
                     <td className="px-3 py-3 text-center">
-                      {row.percentage === null ? (
-                        <span className="text-muted">—</span>
-                      ) : (
-                        <span
-                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                            row.percentage >= 75
-                              ? "border-success/30 bg-success/10 text-success"
-                              : row.percentage >= 50
-                                ? "border-accent/40 bg-accent/10 text-accent-hover"
-                                : "border-danger/30 bg-danger/10 text-danger"
-                          }`}
-                        >
-                          {Math.round(row.percentage)}%
-                        </span>
-                      )}
+                      <PercentageBadge percentage={row.percentage} />
                     </td>
                   </tr>
                 ))}
@@ -249,6 +260,67 @@ export default function StaffGradebookPage() {
               </tfoot>
             </table>
           </div>
+
+          {/* Mobile: one stacked card per student (no side-scroll) */}
+          <MobileCardList>
+            {visibleRows.map((row) => (
+              <MobileCard key={row.studentId}>
+                <MobileCardHeader
+                  title={row.studentName}
+                  badge={<PercentageBadge percentage={row.percentage} />}
+                />
+                {row.registerNumber && (
+                  <p className="mt-0.5 text-xs text-muted">{row.registerNumber}</p>
+                )}
+                <CardFields>
+                  {gradebook.columns.map((column) => (
+                    <CardField
+                      key={column.id}
+                      label={`${column.title} (/${column.maxMarks})`}
+                    >
+                      <span className="tabular-nums">
+                        {formatMarks(row.scores[column.id] ?? null)}
+                      </span>
+                    </CardField>
+                  ))}
+                  <CardField label="Total">
+                    <span className="font-semibold tabular-nums">
+                      {formatMarks(row.total)}
+                      <span className="font-normal text-muted">
+                        {" "}
+                        / {row.maxTotal}
+                      </span>
+                    </span>
+                  </CardField>
+                </CardFields>
+              </MobileCard>
+            ))}
+            <MobileCard tone="muted">
+              <MobileCardHeader
+                title="Class average"
+                badge={
+                  <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent-hover">
+                    {gradebook.classAverage !== null
+                      ? `${Math.round(gradebook.classAverage)}%`
+                      : "—"}
+                  </span>
+                }
+              />
+              <CardFields>
+                {gradebook.columns.map((column) => (
+                  <CardField
+                    key={column.id}
+                    label={`${column.title} (/${column.maxMarks})`}
+                  >
+                    <span className="tabular-nums">
+                      {formatMarks(columnAverages[column.id])}
+                    </span>
+                  </CardField>
+                ))}
+              </CardFields>
+            </MobileCard>
+          </MobileCardList>
+          </>
         )}
       </DashboardLayout>
     </RequireRole>

@@ -43,6 +43,23 @@ function emptySlot(): BlueprintSlot {
   return { unitId: "", questionType: null, marks: null };
 }
 
+const QPS_MIN = 1;
+const QPS_MAX = 10;
+
+/** Clamp any typed/parsed value into the allowed 1–10 range. */
+function clampQuestionsPerStudent(value: number): number {
+  if (!Number.isFinite(value)) return QPS_MIN;
+  return Math.min(QPS_MAX, Math.max(QPS_MIN, Math.trunc(value)));
+}
+
+/** Grow/shrink the blueprint so it always has exactly `count` slots. */
+function resizeBlueprint(prev: BlueprintSlot[], count: number): BlueprintSlot[] {
+  if (count > prev.length) {
+    return [...prev, ...Array(count - prev.length).fill(null).map(emptySlot)];
+  }
+  return prev.slice(0, count);
+}
+
 // ─── Inner form (needs useSearchParams — wrapped in Suspense below) ───────────
 
 function CreateAssignmentForm() {
@@ -58,6 +75,11 @@ function CreateAssignmentForm() {
   const [dueDate, setDueDate] = useState("");
   const [instructions, setInstructions] = useState("");
   const [questionsPerStudent, setQuestionsPerStudent] = useState(1);
+  // Raw text of the Questions-per-Student field. Kept separate from the
+  // number so the field can be fully erased (empty string) while typing on
+  // mobile instead of snapping back to 1; it is clamped to 1–10 on
+  // blur/submit and whenever the stepper buttons are used.
+  const [questionsPerStudentText, setQuestionsPerStudentText] = useState("1");
   const [blueprint, setBlueprint] = useState<BlueprintSlot[]>([emptySlot()]);
 
   // Student section
@@ -114,6 +136,7 @@ function CreateAssignmentForm() {
         setDueDate(a.dueDate ?? "");
         setInstructions(a.instructions ?? "");
         setQuestionsPerStudent(a.questionsPerStudent);
+        setQuestionsPerStudentText(String(a.questionsPerStudent));
         setBlueprint(
           a.blueprint.map((s) => ({
             unitId: s.unitId,
@@ -164,14 +187,31 @@ function CreateAssignmentForm() {
     };
   }, [subjectId]);
 
-  function handleQuestionsPerStudentChange(value: number) {
-    setQuestionsPerStudent(value);
-    setBlueprint((prev) => {
-      if (value > prev.length) {
-        return [...prev, ...Array(value - prev.length).fill(null).map(emptySlot)];
-      }
-      return prev.slice(0, value);
-    });
+  /** Apply a definite value (stepper, blur, submit): sync number, text, blueprint. */
+  function applyQuestionsPerStudent(value: number) {
+    const clamped = clampQuestionsPerStudent(value);
+    setQuestionsPerStudent(clamped);
+    setQuestionsPerStudentText(String(clamped));
+    setBlueprint((prev) => resizeBlueprint(prev, clamped));
+    return clamped;
+  }
+
+  function handleQuestionsPerStudentTyping(raw: string) {
+    // Digits only, at most 2 characters ("10"). Empty is allowed while
+    // typing so the default 1 can be erased before typing e.g. 3.
+    const digits = raw.replace(/[^0-9]/g, "").slice(0, 2);
+    setQuestionsPerStudentText(digits);
+    if (digits === "") return; // wait for blur/submit to clamp back to 1
+    const parsed = parseInt(digits, 10);
+    if (parsed >= QPS_MIN && parsed <= QPS_MAX) {
+      setQuestionsPerStudent(parsed);
+      setBlueprint((prev) => resizeBlueprint(prev, parsed));
+    }
+    // 0 or >10: leave the blueprint alone until blur/submit clamps it.
+  }
+
+  function handleQuestionsPerStudentBlur() {
+    applyQuestionsPerStudent(parseInt(questionsPerStudentText, 10));
   }
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
@@ -224,14 +264,21 @@ function CreateAssignmentForm() {
     if (!subjectId) { setError("Please select a subject."); return; }
     if (noUnitsWarning) { setError("No units found for this subject. Please add units before creating an assignment."); return; }
 
+    // Clamp whatever is in the field right now (it may be empty or
+    // out of range if the user submitted with Enter without blurring).
+    const effectiveQuestionsPerStudent = applyQuestionsPerStudent(
+      parseInt(questionsPerStudentText, 10)
+    );
+    const effectiveBlueprint = resizeBlueprint(blueprint, effectiveQuestionsPerStudent);
+
     const payload: CreateAssignmentPayload = {
       assignmentName: assignmentName.trim(),
       subjectId,
       purpose,
       dueDate: dueDate || null,
       instructions: instructions || null,
-      questionsPerStudent,
-      blueprint,
+      questionsPerStudent: effectiveQuestionsPerStudent,
+      blueprint: effectiveBlueprint,
       studentMode,
       studentCount: studentMode === "count_only" ? studentCount : undefined,
       studentIds: studentMode === "enrolled" ? studentIds : undefined,
@@ -347,22 +394,46 @@ function CreateAssignmentForm() {
         />
       </FormField>
 
-      {/* Questions per student */}
+      {/* Questions per student — stepper + typeable field. The text state
+          may be empty while typing; it clamps to 1–10 on blur/submit. */}
       <FormField label="Questions per Student (1–10)" htmlFor="qps">
-        <input
-          id="qps"
-          type="number"
-          min={1}
-          max={10}
-          step={1}
-          value={questionsPerStudent}
-          onChange={(e) => {
-            const v = Math.min(10, Math.max(1, parseInt(e.target.value) || 1));
-            handleQuestionsPerStudentChange(v);
-          }}
-          disabled={submitting}
-          className="w-24 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary disabled:opacity-60"
-        />
+        <div className="flex items-stretch gap-2">
+          <button
+            type="button"
+            aria-label="Decrease questions per student"
+            onClick={() => applyQuestionsPerStudent(questionsPerStudent - 1)}
+            disabled={submitting || questionsPerStudent <= QPS_MIN}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-background text-lg font-semibold text-primary hover:border-accent hover:bg-surface-muted disabled:opacity-40"
+          >
+            −
+          </button>
+          <input
+            id="qps"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            autoComplete="off"
+            aria-describedby="qps-hint"
+            value={questionsPerStudentText}
+            onChange={(e) => handleQuestionsPerStudentTyping(e.target.value)}
+            onBlur={handleQuestionsPerStudentBlur}
+            onFocus={(e) => e.target.select()}
+            disabled={submitting}
+            className="h-11 w-20 rounded-md border border-border px-3 text-center text-base font-semibold text-foreground outline-none focus:border-primary disabled:opacity-60"
+          />
+          <button
+            type="button"
+            aria-label="Increase questions per student"
+            onClick={() => applyQuestionsPerStudent(questionsPerStudent + 1)}
+            disabled={submitting || questionsPerStudent >= QPS_MAX}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-background text-lg font-semibold text-primary hover:border-accent hover:bg-surface-muted disabled:opacity-40"
+          >
+            +
+          </button>
+        </div>
+        <p id="qps-hint" className="text-xs text-muted">
+          Tap − / + or type a number from 1 to 10. One blueprint row is created per question.
+        </p>
       </FormField>
 
       {/* Blueprint Table */}
@@ -380,6 +451,7 @@ function CreateAssignmentForm() {
               const next = blueprint.filter((_, idx) => idx !== i);
               setBlueprint(next);
               setQuestionsPerStudent(next.length || 1);
+              setQuestionsPerStudentText(String(next.length || 1));
             }}
             disabled={submitting}
           />

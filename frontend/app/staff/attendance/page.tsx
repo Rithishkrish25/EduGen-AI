@@ -282,7 +282,7 @@ export default function StaffAttendancePage() {
                         type="button"
                         aria-pressed={active}
                         onClick={() => setStatus(entry.studentId, option.value)}
-                        className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+                        className={`min-h-11 px-3 py-2 text-sm font-medium transition-colors ${
                           active ? option.active : "bg-background text-muted hover:bg-surface-muted hover:text-foreground"
                         }`}
                       >

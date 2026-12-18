@@ -4,6 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import {
+  CardField,
+  CardFields,
+  MobileCard,
+  MobileCardActions,
+  MobileCardEmpty,
+  MobileCardHeader,
+  MobileCardList,
+} from "@/components/MobileCards";
 import Pagination from "@/components/Pagination";
 import RequireRole from "@/components/RequireRole";
 import { STAFF_LINKS } from "@/lib/staffNav";
@@ -163,6 +172,74 @@ export default function AssignmentsListPage() {
     }
   }
 
+
+  /** Row actions shared by the desktop table and the mobile cards. */
+  function assignmentActions(a: AssignmentRow) {
+    return (
+      <>
+    {/* View — always */}
+    <Link
+      href={`/staff/assignments/${a.id}`}
+      className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
+    >
+      View
+    </Link>
+
+    {/* Edit — draft only */}
+    {a.status === "draft" && (
+      <Link
+        href={`/staff/assignments/create?edit=${a.id}`}
+        className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
+      >
+        Edit
+      </Link>
+    )}
+
+    {/* Generate — draft only */}
+    {a.status === "draft" && (
+      <button
+        type="button"
+        onClick={() => handleGenerate(a.id)}
+        className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90"
+      >
+        Generate
+      </button>
+    )}
+
+    {/* Download ZIP buttons — exportable statuses */}
+    {EXPORTABLE.includes(a.status) && (
+      <>
+        <button
+          type="button"
+          onClick={() => handleDownloadZipPdf(a.id)}
+          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
+        >
+          ZIP (PDF)
+        </button>
+        <button
+          type="button"
+          onClick={() => handleDownloadZipDocx(a.id)}
+          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
+        >
+          ZIP (Word)
+        </button>
+      </>
+    )}
+
+    {/* Regenerate Failed — generated_with_errors only */}
+    {a.status === "generated_with_errors" && (
+      <button
+        type="button"
+        onClick={() => handleRegenerateFailed(a.id)}
+        className="rounded-md border border-danger/40 px-2 py-1 text-xs text-danger hover:bg-danger/5"
+      >
+        Regenerate Failed
+      </button>
+    )}
+      </>
+    );
+  }
+
   const STATUS_OPTIONS: AssignmentStatus[] = [
     "draft", "generating", "generated", "generated_with_errors", "published", "completed",
   ];
@@ -180,7 +257,7 @@ export default function AssignmentsListPage() {
             <select
               value={filterSubjectId}
               onChange={(e) => applyFilter(setFilterSubjectId, e.target.value)}
-              className="rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
+              className="max-w-full min-w-0 rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
             >
               <option value="">All subjects</option>
               {subjects.map((s) => (
@@ -192,7 +269,7 @@ export default function AssignmentsListPage() {
             <select
               value={filterStatus}
               onChange={(e) => applyFilter(setFilterStatus, e.target.value as AssignmentStatus | "")}
-              className="rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
+              className="max-w-full min-w-0 rounded-md border border-border px-3 py-1.5 text-sm outline-none focus:border-primary"
             >
               <option value="">All statuses</option>
               {STATUS_OPTIONS.map((s) => (
@@ -211,7 +288,7 @@ export default function AssignmentsListPage() {
         </div>
 
         {/* Table */}
-        <div className="overflow-x-auto rounded-lg border border-border bg-background">
+        <div className="hidden overflow-x-auto rounded-lg border border-border bg-background md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
@@ -257,67 +334,7 @@ export default function AssignmentsListPage() {
                       {a.dueDate ? formatDate(a.dueDate) : "—"}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-2">
-                        {/* View — always */}
-                        <Link
-                          href={`/staff/assignments/${a.id}`}
-                          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
-                        >
-                          View
-                        </Link>
-
-                        {/* Edit — draft only */}
-                        {a.status === "draft" && (
-                          <Link
-                            href={`/staff/assignments/create?edit=${a.id}`}
-                            className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
-                          >
-                            Edit
-                          </Link>
-                        )}
-
-                        {/* Generate — draft only */}
-                        {a.status === "draft" && (
-                          <button
-                            type="button"
-                            onClick={() => handleGenerate(a.id)}
-                            className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90"
-                          >
-                            Generate
-                          </button>
-                        )}
-
-                        {/* Download ZIP buttons — exportable statuses */}
-                        {EXPORTABLE.includes(a.status) && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadZipPdf(a.id)}
-                              className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
-                            >
-                              ZIP (PDF)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadZipDocx(a.id)}
-                              className="rounded-md border border-border px-2 py-1 text-xs hover:bg-surface-muted"
-                            >
-                              ZIP (Word)
-                            </button>
-                          </>
-                        )}
-
-                        {/* Regenerate Failed — generated_with_errors only */}
-                        {a.status === "generated_with_errors" && (
-                          <button
-                            type="button"
-                            onClick={() => handleRegenerateFailed(a.id)}
-                            className="rounded-md border border-danger/40 px-2 py-1 text-xs text-danger hover:bg-danger/5"
-                          >
-                            Regenerate Failed
-                          </button>
-                        )}
-                      </div>
+                      <div className="flex flex-wrap gap-2">{assignmentActions(a)}</div>
                     </td>
                   </tr>
                 ))
@@ -325,6 +342,40 @@ export default function AssignmentsListPage() {
             </tbody>
           </table>
         </div>
+
+        {/* Mobile: stacked assignment cards (no side-scroll) */}
+        <MobileCardList>
+          {loading ? (
+            <MobileCardEmpty>Loading assignments…</MobileCardEmpty>
+          ) : assignments.length === 0 ? (
+            <MobileCardEmpty>No assignments yet. Create one to get started.</MobileCardEmpty>
+          ) : (
+            assignments.map((a) => (
+              <MobileCard key={a.id}>
+                <MobileCardHeader
+                  title={a.assignmentName}
+                  badge={<AssignmentStatusBadge status={a.status} />}
+                />
+                <CardFields>
+                  <CardField label="Subject">{subjectLabel(a.subjectId)}</CardField>
+                  <CardField label="Purpose">{purposeLabel(a.purpose)}</CardField>
+                  <CardField label="Students">
+                    {a.studentMode === "count_only"
+                      ? (a.studentCount ?? "—")
+                      : "Enrolled"}
+                  </CardField>
+                  <CardField label="Qns / Student">{a.questionsPerStudent}</CardField>
+                  <CardField label="Due Date">
+                    {a.dueDate ? formatDate(a.dueDate) : "—"}
+                  </CardField>
+                </CardFields>
+                <MobileCardActions className="[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center [&_a]:px-4 [&_a]:text-sm [&_button]:min-h-11 [&_button]:px-4 [&_button]:text-sm">
+                  {assignmentActions(a)}
+                </MobileCardActions>
+              </MobileCard>
+            ))
+          )}
+        </MobileCardList>
 
         <Pagination page={page} totalPages={totalPages} onPageChange={handlePageChange} />
       </DashboardLayout>

@@ -1,10 +1,19 @@
 import { pool } from '../config/database';
 import { UserRole } from '../types';
 import { NotFoundError, ForbiddenError, ConflictError, ValidationError, UnprocessableEntityError } from '../utils/errors';
-import { ensureStaffOrAdminSubjectAccess, assertStaffOwnsSubject } from './academicContent.service';
+import { ensureStaffOrAdminSubjectAccess, assertStaffOwnsSubject, listTopicsByUnit } from './academicContent.service';
 import { isValidQuestionType, QUESTION_TYPE_PROMPT_GUIDANCE, QuestionType } from '../types/questionType.constants';
 import { getRagCandidateChunks } from './document.service';
-import { generateAiText } from './aiProvider.service';
+import { generateAiText, getAiProviderStatuses } from './aiProvider.service';
+import {
+  AssignmentUnitTopics,
+  generateAssignmentTemplateQuestions,
+} from '../utils/assignmentTemplateGeneration';
+import { TemplateAnswerKey } from '../utils/templateQuestionGenerator';
+import {
+  CROSS_SET_SIMILARITY_THRESHOLD,
+  tokenJaccardSimilarity,
+} from '../utils/questionPaperSets';
 import { recordAiUsage } from './aiUsage.service';
 
 /* -------------------------------------------------------------------------- */
@@ -115,6 +124,8 @@ export interface StudentPaperQuestion {
   questionType: string | null;
   marks: number | null;
   questionText: string | null;
+  /** Marking-scheme answer key (template-generated questions; migration 032). */
+  answerKey?: TemplateAnswerKey | null;
   generationStatus: 'pending' | 'success' | 'failed';
   failureReason: string | null;
   createdAt: string;
@@ -783,7 +794,21 @@ export async function triggerGeneration(
   );
   const docCount = parseInt(docCountResult.rows[0].cnt, 10);
   if (docCount === 0) {
-    throw new UnprocessableEntityError('No approved source documents found for this subject');
+    // No approved documents is no longer fatal: generation falls back
+    // to the stored syllabus unit topics (template pass), exactly
+    // like question papers. Only block when the blueprint units have
+    // neither documents nor syllabus topics to generate from.
+    const blueprintForGate: BlueprintSlot[] = row.blueprint;
+    const gateUnitIds = [...new Set(blueprintForGate.map((slot) => slot.unitId))];
+    const topicCountResult = await pool.query(
+      `SELECT COUNT(*) AS cnt FROM topics WHERE unit_id = ANY($1::uuid[])`,
+      [gateUnitIds]
+    );
+    if (parseInt(topicCountResult.rows[0].cnt, 10) === 0) {
+      throw new UnprocessableEntityError(
+        'No approved source documents or syllabus topics found for this subject'
+      );
+    }
   }
 
   // 5. Build unit-chunk coverage warning
@@ -922,7 +947,26 @@ export async function triggerGeneration(
 /* -------------------------------------------------------------------------- */
 
 /**
- * Core AI generation loop. Runs detached from the request thread.
+ * Generation loop. Runs detached from the request thread.
+ *
+ * Two passes over the pending slots:
+ *   1. AI pass — only when a provider key is configured AND approved
+ *      chunks exist for the slot's unit. AI text that repeats (exact
+ *      or similarity) a question another student already has is
+ *      rejected and left for pass 2.
+ *   2. Template pass — every remaining slot is filled in one batch
+ *      from the stored syllabus unit topics
+ *      (utils/assignmentTemplateGeneration.ts, mirroring the
+ *      question-paper fallback), with exact + similarity exclusion
+ *      against succeeded and AI-generated questions, varied
+ *      subtopic/angle/scenario per student, blueprint marks, and a
+ *      marking-scheme answer key. This is what makes generation work
+ *      with no AI key and/or no unit-mapped document chunks — the
+ *      AD3501 "10 slots, succeeded 0" failure — and what makes
+ *      Regenerate Failed succeed for an existing failed assignment.
+ *
+ * A slot is marked failed only when its unit is missing or no
+ * unique template question can be produced for it.
  *
  * Requirements: 4.1–4.11, 5.4, 5.5
  */
@@ -957,101 +1001,134 @@ async function runGenerationPipeline(assignmentId: string): Promise<void> {
   }
   const subject = subjectResult.rows[0];
 
-  // 3. Load all papers ordered by paper_index
-  const papersResult = await pool.query(
-    `SELECT * FROM assignment_student_papers
-     WHERE assignment_id = $1
-     ORDER BY paper_index ASC`,
+  // 3. All question slots with their paper, in student order. Already
+  //    succeeded texts seed the exclusion list so Regenerate Failed
+  //    never repeats a question another student already has.
+  const slotsResult = await pool.query(
+    `SELECT aspq.*, asp.paper_index
+     FROM assignment_student_paper_questions aspq
+     JOIN assignment_student_papers asp ON asp.id = aspq.paper_id
+     WHERE asp.assignment_id = $1
+     ORDER BY asp.paper_index ASC, aspq.question_index ASC`,
     [assignmentId]
   );
-  const papers = papersResult.rows;
+  const allSlots = slotsResult.rows;
+  const pendingSlots = allSlots.filter(
+    (slot: any) => slot.generation_status === 'pending'
+  );
+  const takenTexts: string[] = allSlots
+    .filter((slot: any) => slot.generation_status === 'success' && slot.question_text)
+    .map((slot: any) => slot.question_text as string);
 
-  // 4. For each paper (sequential)
-  for (const paper of papers) {
-    // Load pending questions for this paper
-    const questionsResult = await pool.query(
-      `SELECT * FROM assignment_student_paper_questions
-       WHERE paper_id = $1 AND generation_status = 'pending'
-       ORDER BY question_index ASC`,
-      [paper.id]
+  const isRepeatOfTaken = (text: string): boolean =>
+    takenTexts.some(
+      (existing) =>
+        existing.trim().toLowerCase() === text.trim().toLowerCase() ||
+        tokenJaccardSimilarity(text, existing) >= CROSS_SET_SIMILARITY_THRESHOLD
     );
-    const questions = questionsResult.rows;
 
-    // For each question (sequential within paper)
-    for (const question of questions) {
-      const slotStart = Date.now();
-
-      // a. Get unit info
+  // Unit info + syllabus topics, cached per unit.
+  const unitCache = new Map<string, any | null>();
+  const loadUnit = async (unitId: string): Promise<any | null> => {
+    if (!unitCache.has(unitId)) {
       const unitResult = await pool.query(
-        `SELECT id, unit_number, unit_title FROM units WHERE id = $1`,
-        [question.unit_id]
+        `SELECT id, unit_number, unit_title, description FROM units WHERE id = $1`,
+        [unitId]
       );
-      if ((unitResult.rowCount ?? 0) === 0) {
-        await pool.query(
-          `UPDATE assignment_student_paper_questions
-           SET generation_status = 'failed', failure_reason = 'unit_not_found'
-           WHERE id = $1`,
-          [question.id]
-        );
-        await recordAiUsage({
-          userId:              assignment.staff_id,
-          role:                'staff',
-          feature:             'staff_assignment_generation',
-          subjectId:           assignment.subject_id,
-          success:             false,
-          durationMs:          Date.now() - slotStart,
-          inputCharacterCount: 0,
-          outputCharacterCount: null,
-          errorType:           'unit_not_found',
-        });
-        continue;
-      }
-      const unit = unitResult.rows[0];
+      unitCache.set(unitId, unitResult.rows[0] ?? null);
+    }
+    return unitCache.get(unitId) ?? null;
+  };
 
-      // b. Get RAG candidate chunks (strict unit isolation)
-      const chunks = await getRagCandidateChunks(assignment.subject_id, question.unit_id);
+  const saveSuccess = async (
+    questionId: string,
+    questionText: string,
+    answerKey: TemplateAnswerKey | null
+  ): Promise<void> => {
+    try {
+      await pool.query(
+        `UPDATE assignment_student_paper_questions
+         SET question_text = $1, generation_status = 'success',
+             failure_reason = NULL, answer_key = $2
+         WHERE id = $3`,
+        [questionText, answerKey ? JSON.stringify(answerKey) : null, questionId]
+      );
+    } catch (err: any) {
+      // answer_key arrives with migration 032; if it has not run on
+      // this database yet, still save the question itself.
+      if (err?.code !== '42703') throw err;
+      await pool.query(
+        `UPDATE assignment_student_paper_questions
+         SET question_text = $1, generation_status = 'success',
+             failure_reason = NULL
+         WHERE id = $2`,
+        [questionText, questionId]
+      );
+    }
+    takenTexts.push(questionText);
+  };
 
-      // c. If no chunks → mark failed, continue
-      if (chunks.length === 0) {
-        await pool.query(
-          `UPDATE assignment_student_paper_questions
-           SET generation_status = 'failed', failure_reason = 'no_source_material'
-           WHERE id = $1`,
-          [question.id]
-        );
-        await recordAiUsage({
-          userId:              assignment.staff_id,
-          role:                'staff',
-          feature:             'staff_assignment_generation',
-          subjectId:           assignment.subject_id,
-          success:             false,
-          durationMs:          Date.now() - slotStart,
-          inputCharacterCount: 0,
-          outputCharacterCount: null,
-          errorType:           'no_source_material',
-        });
-        continue;
-      }
+  const saveFailure = async (questionId: string, reason: string): Promise<void> => {
+    await pool.query(
+      `UPDATE assignment_student_paper_questions
+       SET generation_status = 'failed', failure_reason = $1
+       WHERE id = $2`,
+      [reason, questionId]
+    );
+  };
 
-      // d. Build prompt
-      const purposeLabel: Record<string, string> = {
-        iat_1:   'IAT 1',
-        iat_2:   'IAT 2',
-        general: 'General',
-        syllabus: 'Syllabus',
-      };
-      const context = chunks.map((c) => c.content).join('\n---\n');
-      const questionTypeGuidance =
-        question.question_type
-          ? QUESTION_TYPE_PROMPT_GUIDANCE[question.question_type as QuestionType]
-          : '';
-      const marksLine = question.marks ? `Marks: ${question.marks}` : '';
+  /* ---------------- Pass 1: AI (only when usable) ---------------- */
+  const aiConfigured = getAiProviderStatuses().some(
+    (status) => status.configured && status.provider !== 'keyword'
+  );
+  const chunkCache = new Map<string, Awaited<ReturnType<typeof getRagCandidateChunks>>>();
+  const remainingSlots: any[] = [];
 
-      const prompt = `Subject: ${subject.subject_name}
+  for (const question of pendingSlots) {
+    const unit = await loadUnit(question.unit_id);
+    if (!unit) {
+      await saveFailure(question.id, 'unit_not_found');
+      continue;
+    }
+    if (!aiConfigured) {
+      remainingSlots.push(question);
+      continue;
+    }
+
+    if (!chunkCache.has(question.unit_id)) {
+      chunkCache.set(
+        question.unit_id,
+        await getRagCandidateChunks(assignment.subject_id, question.unit_id).catch(
+          () => []
+        )
+      );
+    }
+    const chunks = chunkCache.get(question.unit_id) ?? [];
+    if (chunks.length === 0) {
+      // No approved material mapped to this unit: syllabus template
+      // pass below instead of the old 'no_source_material' failure.
+      remainingSlots.push(question);
+      continue;
+    }
+
+    const slotStart = Date.now();
+    const purposeLabel: Record<string, string> = {
+      iat_1:   'IAT 1',
+      iat_2:   'IAT 2',
+      general: 'General',
+      syllabus: 'Syllabus',
+    };
+    const context = chunks.map((c) => c.content).join('\n---\n');
+    const questionTypeGuidance =
+      question.question_type
+        ? QUESTION_TYPE_PROMPT_GUIDANCE[question.question_type as QuestionType]
+        : '';
+    const marksLine = question.marks ? `Marks: ${question.marks}` : '';
+    const prompt = `Subject: ${subject.subject_name}
 Unit: Unit ${unit.unit_number} – ${unit.unit_title}
 Assignment: ${assignment.assignment_name}
 Purpose: ${purposeLabel[assignment.purpose] ?? assignment.purpose}
-Student variation seed: ${paper.paper_index}
+Student variation seed: ${question.paper_index}
 ${questionTypeGuidance}
 ${marksLine}
 
@@ -1059,54 +1136,94 @@ Context (Unit ${unit.unit_number} only):
 ${context}
 
 Generate only from the unit context provided. Do not mix content from other units.
-Generate a unique question for student variation ${paper.paper_index}.
+Generate a unique question for student variation ${question.paper_index}.
 Output only the question text.`.trim();
 
-      // e. Call generateAiText
-      try {
-        const questionText = await generateAiText(prompt);
-
-        await pool.query(
-          `UPDATE assignment_student_paper_questions
-           SET question_text = $1, generation_status = 'success'
-           WHERE id = $2`,
-          [questionText, question.id]
-        );
-
-        await recordAiUsage({
-          userId:               assignment.staff_id,
-          role:                 'staff',
-          feature:              'staff_assignment_generation',
-          subjectId:            assignment.subject_id,
-          success:              true,
-          durationMs:           Date.now() - slotStart,
-          inputCharacterCount:  prompt.length,
-          outputCharacterCount: questionText.length,
-        });
-      } catch (err: any) {
-        const errMsg: string = err instanceof Error ? err.message : String(err);
-
-        await pool.query(
-          `UPDATE assignment_student_paper_questions
-           SET generation_status = 'failed', failure_reason = $1
-           WHERE id = $2`,
-          [errMsg, question.id]
-        );
-
-        await recordAiUsage({
-          userId:               assignment.staff_id,
-          role:                 'staff',
-          feature:              'staff_assignment_generation',
-          subjectId:            assignment.subject_id,
-          success:              false,
-          durationMs:           Date.now() - slotStart,
-          inputCharacterCount:  prompt.length,
-          outputCharacterCount: null,
-          errorType:            errMsg.substring(0, 100),
-        });
-        // continue — do NOT abort
+    try {
+      const questionText = (await generateAiText(prompt)).trim();
+      if (!questionText || isRepeatOfTaken(questionText)) {
+        // Empty or repeats another student's question: template pass
+        // produces a guaranteed-unique replacement.
+        remainingSlots.push(question);
+        continue;
       }
+      await saveSuccess(question.id, questionText, null);
+      await recordAiUsage({
+        userId:               assignment.staff_id,
+        role:                 'staff',
+        feature:              'staff_assignment_generation',
+        subjectId:            assignment.subject_id,
+        success:              true,
+        durationMs:           Date.now() - slotStart,
+        inputCharacterCount:  prompt.length,
+        outputCharacterCount: questionText.length,
+      });
+    } catch (err: any) {
+      // AI unavailable/failed for this slot: template pass below.
+      // Record the AI attempt, but do not fail the slot.
+      const errMsg: string = err instanceof Error ? err.message : String(err);
+      await recordAiUsage({
+        userId:              assignment.staff_id,
+        role:                'staff',
+        feature:             'staff_assignment_generation',
+        subjectId:           assignment.subject_id,
+        success:             false,
+        durationMs:          Date.now() - slotStart,
+        inputCharacterCount: prompt.length,
+        outputCharacterCount: null,
+        errorType:           errMsg.substring(0, 100),
+      });
+      remainingSlots.push(question);
     }
+  }
+
+  /* ------------- Pass 2: syllabus template fallback ------------- */
+  if (remainingSlots.length > 0) {
+    const unitsById = new Map<string, AssignmentUnitTopics>();
+    for (const unitId of new Set(remainingSlots.map((slot: any) => slot.unit_id))) {
+      const unit = await loadUnit(unitId);
+      if (!unit) continue;
+      const topics = await listTopicsByUnit(unitId).catch(() => []);
+      unitsById.set(unitId, {
+        unitTitle: unit.unit_title,
+        unitDescription: unit.description ?? null,
+        topics: topics.map((topic) => ({
+          name: topic.topic_name,
+          description: topic.description ?? null,
+        })),
+      });
+    }
+
+    const templateResults = generateAssignmentTemplateQuestions({
+      slots: remainingSlots.map((slot: any) => ({
+        slotKey: slot.id,
+        unitId: slot.unit_id,
+        marks: slot.marks ?? null,
+        questionType: slot.question_type ?? null,
+      })),
+      unitsById,
+      excludeTexts: takenTexts,
+    });
+
+    for (const question of remainingSlots) {
+      const generated = templateResults.get(question.id);
+      if (!generated) {
+        await saveFailure(
+          question.id,
+          unitsById.has(question.unit_id)
+            ? 'no_unique_question_available'
+            : 'unit_not_found'
+        );
+        continue;
+      }
+      await saveSuccess(question.id, generated.questionText, generated.answerKey);
+    }
+    console.log('[Assignment] Template fallback generation', {
+      assignmentId,
+      requested: remainingSlots.length,
+      generated: templateResults.size,
+      aiConfigured,
+    });
   }
 
   // 5. After all slots processed — compute final stats
@@ -1172,13 +1289,29 @@ export async function getGenerationStatus(
   // 2. Verify access
   await ensureStaffOrAdminSubjectAccess(role, staffId, row.subject_id);
 
-  // 3. Return generation status
+  // 3. Live counts from the question rows: stored totals are only
+  //    written when a pipeline finishes, so during generation /
+  //    regeneration they are stale (the progress bar would sit at
+  //    the previous run's numbers). Fall back to stored totals only
+  //    before any paper rows exist.
+  const countsResult = await pool.query(
+    `SELECT
+       COUNT(*) AS total,
+       SUM(CASE WHEN aspq.generation_status = 'success' THEN 1 ELSE 0 END) AS succeeded,
+       SUM(CASE WHEN aspq.generation_status = 'failed'  THEN 1 ELSE 0 END) AS failed
+     FROM assignment_student_paper_questions aspq
+     JOIN assignment_student_papers asp ON asp.id = aspq.paper_id
+     WHERE asp.assignment_id = $1`,
+    [assignmentId]
+  );
+  const counts = countsResult.rows[0];
+  const liveTotal = parseInt(counts.total, 10) || 0;
   return {
     assignmentId:    row.id,
     status:          row.status,
-    totalSlots:      row.total_slots     ?? 0,
-    succeededSlots:  row.succeeded_slots ?? 0,
-    failedSlots:     row.failed_slots    ?? 0,
+    totalSlots:      liveTotal > 0 ? liveTotal : (row.total_slots ?? 0),
+    succeededSlots:  liveTotal > 0 ? (parseInt(counts.succeeded, 10) || 0) : (row.succeeded_slots ?? 0),
+    failedSlots:     liveTotal > 0 ? (parseInt(counts.failed, 10) || 0) : (row.failed_slots ?? 0),
   };
 }
 
@@ -1225,7 +1358,9 @@ export async function regenerateFailed(
     throw new ValidationError('No failed slots to regenerate');
   }
 
-  // 4. Reset failed slots to 'pending'
+  // 4. Reset failed slots to 'pending' and mark the assignment
+  //    'generating' so status polling (and a page reload) reflect
+  //    the regeneration instead of the stale generated_with_errors.
   await pool.query(
     `UPDATE assignment_student_paper_questions
      SET generation_status = 'pending', failure_reason = NULL
@@ -1233,6 +1368,10 @@ export async function regenerateFailed(
        SELECT id FROM assignment_student_papers WHERE assignment_id = $1
      )
      AND generation_status = 'failed'`,
+    [assignmentId]
+  );
+  await pool.query(
+    `UPDATE assignments SET status = 'generating', updated_at = NOW() WHERE id = $1`,
     [assignmentId]
   );
 
@@ -1441,6 +1580,7 @@ export async function getPaperDetail(paperId: string): Promise<StudentPaperDetai
     questionType:     row.question_type ?? null,
     marks:            row.marks ?? null,
     questionText:     row.question_text ?? null,
+    answerKey:        row.answer_key ?? null,
     generationStatus: row.generation_status,
     failureReason:    row.failure_reason ?? null,
     createdAt:        row.created_at,

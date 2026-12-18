@@ -4,6 +4,15 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import {
+  CardField,
+  CardFields,
+  MobileCard,
+  MobileCardActions,
+  MobileCardEmpty,
+  MobileCardHeader,
+  MobileCardList,
+} from "@/components/MobileCards";
 import Pagination from "@/components/Pagination";
 import RequireRole from "@/components/RequireRole";
 import { STAFF_LINKS } from "@/lib/staffNav";
@@ -353,6 +362,43 @@ export default function AssignmentDetailPage() {
 
   const isGenerating = assignment.status === "generating";
   const isExportable = EXPORTABLE.includes(assignment.status);
+
+  function paperActions(paper: StudentPaperSummary, mobile = false) {
+    const linkClass = mobile
+      ? "inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+      : "text-xs text-primary hover:underline";
+    const buttonClass = mobile
+      ? "inline-flex min-h-11 items-center rounded-md border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-surface-muted"
+      : "text-xs text-muted hover:text-foreground hover:underline";
+    return (
+      <>
+        <Link
+          href={`/staff/assignments/${assignmentId}/papers/${paper.id}`}
+          className={linkClass}
+        >
+          View
+        </Link>
+        {isExportable && (
+          <>
+            <button
+              type="button"
+              onClick={() => downloadPaperPdf(assignmentId, paper.id)}
+              className={buttonClass}
+            >
+              PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadPaperDocx(assignmentId, paper.id)}
+              className={buttonClass}
+            >
+              DOCX
+            </button>
+          </>
+        )}
+      </>
+    );
+  }
   const pollingData = genStatus ?? {
     totalSlots: assignment.totalSlots ?? 0,
     succeededSlots: assignment.succeededSlots ?? 0,
@@ -466,6 +512,7 @@ export default function AssignmentDetailPage() {
           <div className="border-b border-border px-4 py-3">
             <h2 className="text-sm font-semibold text-foreground">Blueprint</h2>
           </div>
+          <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
@@ -486,6 +533,27 @@ export default function AssignmentDetailPage() {
               ))}
             </tbody>
           </table>
+          </div>
+          <MobileCardList className="bg-page/60 p-3">
+            {assignment.blueprint.map((slot, i) => (
+              <MobileCard key={i}>
+                <MobileCardHeader
+                  title={`Q${i + 1}`}
+                  badge={
+                    <span className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent-hover">
+                      {slot.marks ?? "—"} marks
+                    </span>
+                  }
+                />
+                <CardFields>
+                  <CardField label="Unit">{unitTitle(slot.unitId)}</CardField>
+                  <CardField label="Question Type">
+                    {slot.questionType ?? "—"}
+                  </CardField>
+                </CardFields>
+              </MobileCard>
+            ))}
+          </MobileCardList>
         </div>
 
         {/* ── Generation Stats ───────────────────────────────────────────────── */}
@@ -531,7 +599,8 @@ export default function AssignmentDetailPage() {
             {loadingConsolidated ? (
               <p className="px-4 py-6 text-center text-sm text-muted">Loading student papers…</p>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-border text-xs uppercase text-muted">
                     <tr>
@@ -577,6 +646,53 @@ export default function AssignmentDetailPage() {
                   </tbody>
                 </table>
               </div>
+              <MobileCardList className="bg-page/60 p-3">
+                {allPapersDetail.length === 0 ? (
+                  <MobileCardEmpty>No papers available.</MobileCardEmpty>
+                ) : (
+                  allPapersDetail.map((paper) => {
+                    const sortedQs = [...paper.questions].sort(
+                      (a, b) => a.questionIndex - b.questionIndex
+                    );
+                    return (
+                      <MobileCard key={paper.id}>
+                        <MobileCardHeader
+                          title={paper.studentName}
+                          badge={
+                            <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                              No. {paper.paperIndex}
+                            </span>
+                          }
+                        />
+                        <CardFields>
+                          <CardField label="Register Number">
+                            {paper.registerNumber ?? "—"}
+                          </CardField>
+                        </CardFields>
+                        <p className="mt-3 text-[11px] font-semibold tracking-wider text-muted uppercase">
+                          Individual Problems
+                        </p>
+                        <ol className="mt-1 list-none space-y-2">
+                          {sortedQs.map((q) => (
+                            <li
+                              key={q.id}
+                              className="text-sm break-words text-foreground"
+                            >
+                              <span className="font-semibold text-primary">
+                                {q.questionIndex}.
+                              </span>{" "}
+                              {q.generationStatus === "success" && q.questionText
+                                ? q.questionText
+                                : "——"}
+                            </li>
+                          ))}
+                        </ol>
+                      </MobileCard>
+                    );
+                  })
+                )}
+              </MobileCardList>
+              </>
             )}
           </div>
         )}
@@ -586,6 +702,7 @@ export default function AssignmentDetailPage() {
           <div className="border-b border-border px-4 py-3">
             <h2 className="text-sm font-semibold text-foreground">Student Papers</h2>
           </div>
+          <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
@@ -613,38 +730,45 @@ export default function AssignmentDetailPage() {
                       <PaperStatus paper={paper} />
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex gap-2">
-                        <Link
-                          href={`/staff/assignments/${assignmentId}/papers/${paper.id}`}
-                          className="text-xs text-primary hover:underline"
-                        >
-                          View
-                        </Link>
-                        {isExportable && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => downloadPaperPdf(assignmentId, paper.id)}
-                              className="text-xs text-muted hover:text-foreground hover:underline"
-                            >
-                              PDF
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => downloadPaperDocx(assignmentId, paper.id)}
-                              className="text-xs text-muted hover:text-foreground hover:underline"
-                            >
-                              DOCX
-                            </button>
-                          </>
-                        )}
-                      </div>
+                      <div className="flex gap-2">{paperActions(paper)}</div>
                     </td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
+          </div>
+          <MobileCardList className="bg-page/60 p-3">
+            {papers.length === 0 ? (
+              <MobileCardEmpty>
+                {isGenerating
+                  ? "Papers will appear here after generation."
+                  : "No papers found."}
+              </MobileCardEmpty>
+            ) : (
+              papers.map((paper) => (
+                <MobileCard key={paper.id}>
+                  <MobileCardHeader
+                    title={paper.studentName}
+                    badge={
+                      <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                        #{paper.paperIndex}
+                      </span>
+                    }
+                  />
+                  <CardFields>
+                    <CardField label="Register No.">
+                      {paper.registerNumber ?? "—"}
+                    </CardField>
+                    <CardField label="Status">
+                      <PaperStatus paper={paper} />
+                    </CardField>
+                  </CardFields>
+                  <MobileCardActions>{paperActions(paper, true)}</MobileCardActions>
+                </MobileCard>
+              ))
+            )}
+          </MobileCardList>
           <Pagination page={page} totalPages={totalPages} onPageChange={handlePapersPageChange} />
         </div>
       </DashboardLayout>

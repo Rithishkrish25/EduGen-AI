@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { listEnrollableStudents, EnrollableStudent, ManualStudentEntry, parsePdfStudentList } from "@/lib/assignmentApi";
+import { parseStudentList, STUDENT_LIST_CSV_TEMPLATE } from "@/lib/studentListParse";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -50,29 +51,18 @@ export function AssignmentStudentSection({
   const [truncationWarning, setTruncationWarning] = useState(false);
   const [pdfUploading, setPdfUploading] = useState(false);
   const [pdfError, setPdfError] = useState("");
+  const [pdfNotice, setPdfNotice] = useState("");
 
   const MAX_MANUAL = 500;
 
-  /** Parse a raw text block (paste or CSV) into ManualStudentEntry[]. */
-  function parseStudentList(raw: string): ManualStudentEntry[] {
-    const lines = raw.split("\n");
-    const entries: ManualStudentEntry[] = [];
-
-    for (const line of lines) {
-      if (!line.trim()) continue; // skip blank lines
-
-      const commaIndex = line.indexOf(",");
-      if (commaIndex === -1) {
-        // No comma — register number unknown, whole line is the name
-        entries.push({ registerNumber: "", name: line.trim() });
-      } else {
-        const registerNumber = line.slice(0, commaIndex).trim();
-        const name = line.slice(commaIndex + 1).trim();
-        entries.push({ registerNumber, name });
-      }
-    }
-
-    return entries;
+  function downloadCsvTemplate() {
+    const blob = new Blob([STUDENT_LIST_CSV_TEMPLATE], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "student-list-template.csv";
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   // ── Validation — pure derivation from manualStudents, no useEffect ──────────
@@ -497,8 +487,16 @@ export function AssignmentStudentSection({
                 }}
               />
             </label>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={downloadCsvTemplate}
+              className="text-xs text-primary hover:underline disabled:opacity-50"
+            >
+              Download CSV template
+            </button>
             <label className={`text-xs hover:underline ${pdfUploading ? "cursor-wait text-muted" : "cursor-pointer text-primary"}`}>
-              {pdfUploading ? "Parsing PDF…" : "Upload PDF"}
+              {pdfUploading ? "Reading PDF… (scanned PDFs can take ~30s)" : "Upload PDF"}
               <input
                 type="file"
                 accept=".pdf,application/pdf"
@@ -509,15 +507,22 @@ export function AssignmentStudentSection({
                   if (!file) return;
                   e.target.value = "";
                   setPdfError("");
+                  setPdfNotice("");
                   setPdfUploading(true);
                   try {
                     const result = await parsePdfStudentList(file);
                     const incoming = result.students as ManualStudentEntry[];
-                    if (result.truncated) {
-                      setTruncationWarning(true);
-                    } else {
-                      setTruncationWarning(false);
-                    }
+                    setTruncationWarning(Boolean(result.truncated));
+                    const problemCount = result.problemRows?.length ?? 0;
+                    setPdfNotice(
+                      `Detected ${incoming.length} student${incoming.length === 1 ? "" : "s"} from the PDF — preview below, edit any row if needed.` +
+                        (result.source === "ocr"
+                          ? " This was a scanned PDF read with OCR, so please check every register number and name spelling."
+                          : "") +
+                        (problemCount > 0
+                          ? ` ${problemCount} row${problemCount === 1 ? "" : "s"} could not be read fully and ${problemCount === 1 ? "was" : "were"} skipped.`
+                          : "")
+                    );
                     onManualStudentsChange(incoming);
                   } catch (err: unknown) {
                     const msg =
@@ -530,6 +535,11 @@ export function AssignmentStudentSection({
               />
             </label>
           </div>
+          {pdfNotice && (
+            <p className="rounded-md border border-border bg-muted/10 px-3 py-2 text-xs text-foreground">
+              {pdfNotice}
+            </p>
+          )}
           {pdfError && (
             <p className="text-xs text-red-500">{pdfError}</p>
           )}

@@ -344,13 +344,22 @@ export async function downloadConsolidatedDocx(assignmentId: string): Promise<vo
   );
 }
 
+export interface ParsedStudentPdfResult {
+  students: { registerNumber: string; name: string }[];
+  truncated: boolean;
+  total: number;
+  /** "ocr" when the PDF was a scanned image read with OCR — rows need checking. */
+  source?: "text" | "ocr";
+  problemRows?: number[];
+}
+
 export async function parsePdfStudentList(
   file: File
-): Promise<{ students: { registerNumber: string; name: string }[]; truncated: boolean; total: number }> {
+): Promise<ParsedStudentPdfResult> {
   if (getDemoUser()) {
     return demoResponse("/staff/assignments/parse-student-pdf", {
       method: "POST",
-    }) as { students: { registerNumber: string; name: string }[]; truncated: boolean; total: number };
+    }) as ParsedStudentPdfResult;
   }
 
   const formData = new FormData();
@@ -380,7 +389,7 @@ export async function parsePdfStudentList(
     );
   }
 
-  return data as { students: { registerNumber: string; name: string }[]; truncated: boolean; total: number };
+  return data as ParsedStudentPdfResult;
 }
 
 // ─── Supporting Lookups ───────────────────────────────────────────────────────

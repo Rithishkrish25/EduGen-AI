@@ -20,6 +20,8 @@ interface PdfTextItem {
   str: string;
   /** [scaleX, skewX, skewY, scaleY, x, y] from pdf.js, when present. */
   transform?: number[];
+  width?: number;
+  height?: number;
 }
 
 interface PdfTextContent {
@@ -93,14 +95,18 @@ function extractPdfTextFallback(buffer: Buffer): string {
  * made syllabus unit detection fail. pdf.js reads those files and
  * applies the embedded ToUnicode maps correctly.
  */
-async function extractPdfWithPdfJs(buffer: Buffer): Promise<ExtractionResult> {
+async function loadPdfJs(): Promise<any> {
   // pdfjs-dist is ESM-only; load it through a real dynamic import so
   // the CommonJS build does not turn it into require().
   const dynamicImport = new Function(
     "specifier",
     "return import(specifier)"
   ) as (specifier: string) => Promise<any>;
-  const pdfjs = await dynamicImport("pdfjs-dist/legacy/build/pdf.mjs");
+  return dynamicImport("pdfjs-dist/legacy/build/pdf.mjs");
+}
+
+async function extractPdfWithPdfJs(buffer: Buffer): Promise<ExtractionResult> {
+  const pdfjs = await loadPdfJs();
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
     useSystemFonts: true,
@@ -304,5 +310,58 @@ export async function extractTextFromBuffer(
       return extractTxt(buffer);
     default:
       throw new Error(`Unsupported file extension: ${extension}`);
+  }
+}
+
+export interface PositionedPdfItem {
+  str: string;
+  x: number;
+  /** Normalised so larger means lower on the page (reading order). */
+  y: number;
+  page: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Positioned text items from a PDF via pdf.js, for table-style parsing
+ * (student name lists). Returns an empty array for scanned/image-only
+ * PDFs — the caller decides whether to OCR. Throws only when pdf.js
+ * cannot open the file at all (corrupt / password-protected).
+ */
+export async function extractPdfPositionedItems(
+  buffer: Buffer
+): Promise<PositionedPdfItem[]> {
+  const pdfjs = await loadPdfJs();
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    useSystemFonts: true,
+    isEvalSupported: false,
+  });
+  const doc = await loadingTask.promise;
+  try {
+    const items: PositionedPdfItem[] = [];
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
+      const page = await doc.getPage(pageNumber);
+      const textContent = await page.getTextContent();
+      for (const item of textContent.items as PdfTextItem[]) {
+        if (typeof item.str !== "string" || !item.str.trim()) continue;
+        const transform = item.transform ?? [];
+        items.push({
+          str: item.str.trim(),
+          x: Math.round(transform[4] ?? 0),
+          // pdf.js y grows upwards; flip so reading order is ascending.
+          y: -Math.round(transform[5] ?? 0),
+          page: pageNumber - 1,
+          width: Math.round(item.width ?? 0),
+          height: Math.round(
+            item.height ?? Math.abs(transform[3] ?? 0) ?? 0
+          ),
+        });
+      }
+    }
+    return items;
+  } finally {
+    await loadingTask.destroy().catch(() => undefined);
   }
 }

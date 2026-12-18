@@ -3,6 +3,15 @@
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import {
+  CardField,
+  CardFields,
+  MobileCard,
+  MobileCardActions,
+  MobileCardEmpty,
+  MobileCardHeader,
+  MobileCardList,
+} from "@/components/MobileCards";
 import FormField from "@/components/FormField";
 import { STAFF_LINKS } from "@/lib/staffNav";
 import RequireRole from "@/components/RequireRole";
@@ -61,6 +70,31 @@ function isUsable(subject: Subject) {
     subject.approval_status !== "rejected" &&
     subject.assignment_request_status !== "pending_approval" &&
     subject.assignment_request_status !== "rejected"
+  );
+}
+
+function subjectAction(subject: Subject, mobile = false) {
+  if (isUsable(subject)) {
+    return (
+      <Link
+        href={`/staff/subjects/${subject.id}`}
+        className={
+          mobile
+            ? "inline-flex min-h-11 items-center rounded-md bg-primary px-5 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+            : "text-primary hover:underline"
+        }
+      >
+        Manage
+      </Link>
+    );
+  }
+  return (
+    <span className="text-xs text-muted">
+      {subject.approval_status === "pending_approval" ||
+      subject.assignment_request_status === "pending_approval"
+        ? "Waiting for admin approval"
+        : "Not approved"}
+    </span>
   );
 }
 
@@ -279,7 +313,7 @@ export default function StaffSubjectsPage() {
           </form>
         )}
 
-        <div className="overflow-x-auto rounded-lg border border-border bg-background">
+        <div className="hidden overflow-x-auto rounded-lg border border-border bg-background md:block">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted">
               <tr>
@@ -325,29 +359,51 @@ export default function StaffSubjectsPage() {
                     <td className="px-4 py-3 text-muted">{subject.semester_name}</td>
                     <td className="px-4 py-3 text-muted">{subject.credits}</td>
                     <td className="px-4 py-3">{statusBadge(subject)}</td>
-                    <td className="px-4 py-3">
-                      {isUsable(subject) ? (
-                        <Link
-                          href={`/staff/subjects/${subject.id}`}
-                          className="text-primary hover:underline"
-                        >
-                          Manage
-                        </Link>
-                      ) : (
-                        <span className="text-xs text-muted">
-                          {subject.approval_status === "pending_approval" ||
-                          subject.assignment_request_status === "pending_approval"
-                            ? "Waiting for admin approval"
-                            : "Not approved"}
-                        </span>
-                      )}
-                    </td>
+                    <td className="px-4 py-3">{subjectAction(subject)}</td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
+
+        {/* Mobile: stacked subject cards (no side-scroll) */}
+        <MobileCardList>
+          {loading ? (
+            <MobileCardEmpty>Loading subjects...</MobileCardEmpty>
+          ) : subjects.length === 0 ? (
+            <MobileCardEmpty>
+              No subjects yet. Click “+ Add Subject”, enter your subject code
+              and name, and it will go to the admin for approval.
+            </MobileCardEmpty>
+          ) : (
+            subjects.map((subject) => (
+              <MobileCard key={subject.id}>
+                <MobileCardHeader
+                  title={subject.subject_name}
+                  badge={statusBadge(subject)}
+                />
+                <p className="mt-1 inline-block rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-accent-hover">
+                  {subject.subject_code}
+                </p>
+                {(subject.rejection_reason ||
+                  subject.assignment_request_reason) && (
+                  <p className="mt-2 text-xs break-words text-danger">
+                    Reason:{" "}
+                    {subject.rejection_reason ??
+                      subject.assignment_request_reason}
+                  </p>
+                )}
+                <CardFields>
+                  <CardField label="Department">{subject.department_name}</CardField>
+                  <CardField label="Semester">{subject.semester_name}</CardField>
+                  <CardField label="Credits">{subject.credits}</CardField>
+                </CardFields>
+                <MobileCardActions>{subjectAction(subject, true)}</MobileCardActions>
+              </MobileCard>
+            ))
+          )}
+        </MobileCardList>
       </DashboardLayout>
     </RequireRole>
   );
