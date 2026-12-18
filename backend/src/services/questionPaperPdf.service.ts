@@ -1100,7 +1100,8 @@ function renderCollegeQuestion(
     doc.page.margins.left -
     doc.page.margins.right;
 
-  const metaWidth = 112;
+  // Wide enough for "(13 Marks) [CO1, L2]" on ONE line (no wrap).
+  const metaWidth = 142;
   const gap = 6;
   const questionWidth = width - metaWidth - gap;
 
@@ -1113,10 +1114,12 @@ function renderCollegeQuestion(
     lineGap: 0.7,
   });
 
+  doc.fontSize(9.5);
   const metaHeight = doc.heightOfString(metaText, {
     width: metaWidth,
     align: "right",
     lineGap: 0.7,
+    lineBreak: false,
   });
 
   checkPageBreak(
@@ -1133,7 +1136,7 @@ function renderCollegeQuestion(
     lineGap: 0.7,
   });
 
-  doc.fontSize(10).text(
+  doc.fontSize(9.5).text(
     metaText,
     left + questionWidth + gap,
     y,
@@ -1141,6 +1144,7 @@ function renderCollegeQuestion(
       width: metaWidth,
       align: "right",
       lineGap: 0.7,
+      lineBreak: false,
     }
   );
 

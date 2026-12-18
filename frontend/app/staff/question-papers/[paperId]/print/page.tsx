@@ -1593,7 +1593,7 @@ export default function QuestionPaperPrintPage() {
 
         .question-row {
           display: grid;
-          grid-template-columns: minmax(0, 1fr) 112pt;
+          grid-template-columns: minmax(0, 1fr) 142pt;
           column-gap: 6pt;
           align-items: start;
           margin-bottom: 5pt;
@@ -1607,8 +1607,8 @@ export default function QuestionPaperPrintPage() {
 
         .question-meta {
           text-align: right;
-          white-space: normal;
-          font-size: 10pt;
+          white-space: nowrap;
+          font-size: 9.5pt;
           line-height: 1.2;
         }
 

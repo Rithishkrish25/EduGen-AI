@@ -954,7 +954,7 @@ function questionRow(
           ],
         }),
       ],
-      7780
+      7320
     );
 
   const rightCell =
@@ -970,12 +970,12 @@ function questionRow(
           children: [
             run(
               metaText,
-              { size: 20 }
+              { size: 19 }
             ),
           ],
         }),
       ],
-      1640
+      2100
     );
 
   return noBorderTable([
