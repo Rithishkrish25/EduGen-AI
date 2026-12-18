@@ -62,6 +62,10 @@
 }
 
 body {
+  /* No page should ever scroll sideways on a phone. `clip` (unlike
+     `hidden`) does not break the sticky header. Wide tables keep
+     their own overflow-x-auto scroll boxes. */
+  overflow-x: clip;
   font-family: var(--font-sans);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;

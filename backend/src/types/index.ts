@@ -206,6 +206,26 @@ export interface DocumentRow {
   processed_at: string | null;
 }
 
+export interface SyllabusDetectionUnit {
+  unitNumber: number;
+  title: string;
+  topics: string[];
+  courseOutcome: string | null;
+}
+
+/** What a syllabus upload understood: units/topics, COs, code/title. */
+export interface SyllabusDetection {
+  status: "detected" | "processing" | "no_units_detected";
+  detectedUnitCount: number | null;
+  detectedTopicCount: number | null;
+  units: SyllabusDetectionUnit[];
+  detectedCourseOutcomeCount?: number | null;
+  courseOutcomes?: { coCode: string; description: string }[];
+  courseCode?: string | null;
+  courseTitle?: string | null;
+  message: string;
+}
+
 export interface SafeDocument {
   id: string;
   subjectId: string;
@@ -222,6 +242,8 @@ export interface SafeDocument {
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
+  /** Present on syllabus upload/reprocess responses. */
+  syllabusDetection?: SyllabusDetection | null;
 }
 
 export interface DocumentChunkRow {

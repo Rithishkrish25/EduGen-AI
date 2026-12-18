@@ -17,11 +17,22 @@ export interface DetectedSyllabusUnit {
   courseOutcome: string | null;
 }
 
+export interface DetectedCourseOutcome {
+  coCode: string;
+  description: string;
+}
+
 export interface SyllabusDetection {
   status: "detected" | "processing" | "no_units_detected";
   detectedUnitCount: number | null;
   detectedTopicCount: number | null;
   units: DetectedSyllabusUnit[];
+  /** CO1..CO5 definitions detected in the syllabus, when present. */
+  detectedCourseOutcomeCount?: number | null;
+  courseOutcomes?: DetectedCourseOutcome[];
+  /** Course code/title detected from the syllabus header. */
+  courseCode?: string | null;
+  courseTitle?: string | null;
   message: string;
 }
 
@@ -116,29 +127,108 @@ export function parseSyllabusText(text: string): DetectedSyllabusUnit[] {
   return units.sort((a, b) => a.unitNumber - b.unitNumber);
 }
 
+const CO_LINE =
+  /^\|?\s*(?:CO|C0)\s*[-.]?\s*(\d{1,2})\s*(?:\||[:.)\-–—])?\s+(.+)$/i;
+const COURSE_CODE =
+  /\b([A-Za-z]{2,4}\d{2}[A-Za-z]\d{2}|[A-Za-z]{2,4}\d{3,4})\b/;
+
+/** CO1..CO5 definitions + course code/title from the header block. */
+export function detectCourseOutcomesAndTitle(text: string): {
+  courseOutcomes: DetectedCourseOutcome[];
+  courseCode: string | null;
+  courseTitle: string | null;
+} {
+  const byCode = new Map<string, DetectedCourseOutcome>();
+  let courseCode: string | null = null;
+  let courseTitle: string | null = null;
+  let seenUnit = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (UNIT_HEADING.test(line)) seenUnit = true;
+    const co = CO_LINE.exec(line);
+    if (co) {
+      const description = co[2].replace(/\|/g, " ").replace(/\s+/g, " ").trim();
+      if (description.length >= 12) {
+        const coCode = `CO${Number(co[1])}`;
+        const existing = byCode.get(coCode);
+        if (!existing || description.length > existing.description.length) {
+          byCode.set(coCode, { coCode, description });
+        }
+      }
+      continue;
+    }
+    if (!seenUnit && !courseCode) {
+      const code = COURSE_CODE.exec(line);
+      if (code) {
+        courseCode = code[1].toUpperCase();
+        const remainder = line
+          .slice((code.index ?? 0) + code[0].length)
+          .replace(/^[\s\-–—:|.]+/, "")
+          .trim();
+        if (
+          remainder.length >= 4 &&
+          remainder.length <= 140 &&
+          !/(university|department|semester|regulation)/i.test(remainder)
+        ) {
+          courseTitle = remainder;
+        }
+      }
+    }
+  }
+  return {
+    courseOutcomes: [...byCode.values()].sort(
+      (a, b) => Number(a.coCode.slice(2)) - Number(b.coCode.slice(2))
+    ),
+    courseCode,
+    courseTitle,
+  };
+}
+
 export function detectSyllabusFromText(text: string): SyllabusDetection {
   const units = parseSyllabusText(text);
   if (units.length === 0) {
+    const header = detectCourseOutcomesAndTitle(text);
     return {
       status: "no_units_detected",
       detectedUnitCount: 0,
       detectedTopicCount: 0,
       units: [],
+      detectedCourseOutcomeCount: header.courseOutcomes.length,
+      courseOutcomes: header.courseOutcomes,
+      courseCode: header.courseCode,
+      courseTitle: header.courseTitle,
       message:
         "No UNIT headings were detected in this syllabus text. Use headings like \"UNIT I - Title\" followed by topic lines so units and topics can be detected.",
     };
   }
   const topicCount = units.reduce((sum, unit) => sum + unit.topics.length, 0);
+  const { courseOutcomes, courseCode, courseTitle } =
+    detectCourseOutcomesAndTitle(text);
+  const extras = [
+    courseCode || courseTitle
+      ? `Course detected: ${[courseCode, courseTitle].filter(Boolean).join(" - ")}.`
+      : "",
+    courseOutcomes.length > 0
+      ? `Course outcomes detected: ${courseOutcomes.map((co) => co.coCode).join(", ")} — they will be added to this subject.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     status: "detected",
     detectedUnitCount: units.length,
     detectedTopicCount: topicCount,
     units,
+    detectedCourseOutcomeCount: courseOutcomes.length,
+    courseOutcomes,
+    courseCode,
+    courseTitle,
     message: `Syllabus understood: detected ${units.length} unit${
       units.length === 1 ? "" : "s"
     } and ${topicCount} topic${topicCount === 1 ? "" : "s"} (${units
       .map((unit) => `Unit ${unit.unitNumber}: ${unit.title}`)
-      .join("; ")}). Question papers for this subject will be generated from these units and topics.`,
+      .join("; ")}). ${extras} Question papers for this subject will be generated from these units and topics.`,
   };
 }
 

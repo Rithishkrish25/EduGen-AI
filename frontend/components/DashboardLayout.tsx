@@ -24,8 +24,8 @@ export default function DashboardLayout({
         <DemoBanner />
         {/* Extra bottom padding keeps page footers (e.g. wizard Next)
             clear of the fixed notification bell at bottom-right. */}
-        <main className="flex-1 px-4 pt-6 pb-24 sm:px-6 sm:pt-8 sm:pb-28">
-          <div className="mx-auto w-full max-w-screen-2xl">{children}</div>
+        <main className="min-w-0 flex-1 px-4 pt-6 pb-24 sm:px-6 sm:pt-8 sm:pb-28">
+          <div className="mx-auto w-full min-w-0 max-w-screen-2xl">{children}</div>
         </main>
       </div>
       <NotificationBell />

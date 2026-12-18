@@ -47,8 +47,23 @@ function fileFilter(
     callback(new UnsupportedMediaTypeError("Unsupported file type"));
     return;
   }
-  if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
-    callback(new UnsupportedMediaTypeError("Unsupported file type"));
+  // Phones (WhatsApp/Downloads pickers) frequently send a valid
+  // PDF/DOCX as application/octet-stream or with no MIME type at
+  // all. The extension allow-list above plus server-side text
+  // extraction validate the real content, so only reject a MIME
+  // type that positively says this is some other kind of file.
+  const mime = (file.mimetype ?? "").toLowerCase().split(";")[0].trim();
+  if (
+    mime &&
+    mime !== "application/octet-stream" &&
+    mime !== "binary/octet-stream" &&
+    !ALLOWED_MIME_TYPES.has(mime)
+  ) {
+    callback(
+      new UnsupportedMediaTypeError(
+        "Unsupported file type. Upload a PDF, DOCX, PPTX or TXT file."
+      )
+    );
     return;
   }
 

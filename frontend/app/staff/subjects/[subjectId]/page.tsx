@@ -493,6 +493,18 @@ export default function StaffSubjectDetailPage() {
     setUploadLoading(true);
     try {
       const result = await uploadStaffDocument(subjectId, formData);
+      if (result.document.processingStatus === "failed") {
+        // Saved but not processed: say so plainly, keep the form open
+        // so a corrected file can be chosen, and refresh the list so
+        // the failed document (with Reprocess/Delete) is visible.
+        setUploadError(
+          result.message ??
+            result.document.processingError ??
+            "Document saved, but processing failed. Fix the file and use Reprocess, or delete it and re-upload."
+        );
+        bumpRefresh();
+        return;
+      }
       setMessage(
         result.document.syllabusDetection?.message ??
           result.message ??
@@ -534,7 +546,19 @@ export default function StaffSubjectDetailPage() {
     setDocumentActionId(document.id);
     try {
       const result = await reprocessStaffDocument(document.id);
-      setMessage(result.message ?? "Document reprocessing complete");
+      if (result.document.processingStatus === "failed") {
+        setError(
+          result.message ??
+            result.document.processingError ??
+            "Reprocessing failed. Delete the document and re-upload a corrected file."
+        );
+      } else {
+        setMessage(
+          result.document.syllabusDetection?.message ??
+            result.message ??
+            "Document reprocessing complete"
+        );
+      }
       bumpRefresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to reprocess document");
@@ -587,8 +611,8 @@ export default function StaffSubjectDetailPage() {
   return (
     <RequireRole role="staff">
       <DashboardLayout role="Staff" title={title} links={STAFF_LINKS}>
-        {message && <p className="mb-4 text-sm text-success">{message}</p>}
-        {error && <p className="mb-4 text-sm text-danger">{error}</p>}
+        {message && <p className="mb-4 break-words text-sm text-success">{message}</p>}
+        {error && <p className="mb-4 break-words text-sm text-danger">{error}</p>}
 
         {loading ? (
           <p className="text-sm text-muted">Loading subject...</p>
@@ -918,7 +942,9 @@ export default function StaffSubjectDetailPage() {
 
                 {courseOutcomes.length === 0 ? (
                   <p className="rounded-lg border border-border bg-background p-5 text-sm text-muted">
-                    No course outcomes have been added yet.
+                    No course outcomes have been added yet. Upload the
+                    subject syllabus in the Documents tab — CO1–CO5 found in
+                    it are added here automatically — or add them manually.
                   </p>
                 ) : (
                   <div className="overflow-x-auto rounded-lg border border-border bg-background">
@@ -1031,9 +1057,11 @@ export default function StaffSubjectDetailPage() {
                     {uploadDocumentType === "syllabus" && (
                       <p className="text-sm text-muted">
                         One syllabus document covers all units of this subject —
-                        leave Unit as &ldquo;No specific unit&rdquo;. Units and topics are
-                        detected from the syllabus and used for question-paper
-                        generation.
+                        leave Unit as &ldquo;No specific unit&rdquo;. Units, topics,
+                        course outcomes (CO1–CO5) and the course code/title are
+                        detected from the syllabus: COs are added to the Course
+                        Outcomes tab, and units/topics are used for
+                        question-paper generation.
                       </p>
                     )}
                     {syllabusDetection && (
@@ -1052,6 +1080,28 @@ export default function StaffSubjectDetailPage() {
                             ))}
                           </ul>
                         )}
+                        {(syllabusDetection.courseCode ||
+                          syllabusDetection.courseTitle) && (
+                          <p className="mt-2 text-muted">
+                            Course detected:{" "}
+                            {[
+                              syllabusDetection.courseCode,
+                              syllabusDetection.courseTitle,
+                            ]
+                              .filter(Boolean)
+                              .join(" - ")}
+                          </p>
+                        )}
+                        {syllabusDetection.courseOutcomes &&
+                          syllabusDetection.courseOutcomes.length > 0 && (
+                            <ul className="mt-2 list-disc pl-5 text-muted">
+                              {syllabusDetection.courseOutcomes.map((co) => (
+                                <li key={co.coCode}>
+                                  {co.coCode}: {co.description}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                       </div>
                     )}
 
@@ -1101,13 +1151,13 @@ export default function StaffSubjectDetailPage() {
                           const busy = documentActionId === document.id;
                           return (
                             <tr key={document.id} className="border-b border-border last:border-0">
-                              <td className="px-4 py-3 text-foreground">
+                              <td className="max-w-[220px] break-all px-4 py-3 text-foreground sm:max-w-none sm:break-normal">
                                 {document.originalFileName}
                                 {document.syllabusDetection && (
                                   <span className="block text-xs text-muted">
                                     {document.syllabusDetection.status ===
                                     "detected"
-                                      ? `Detected ${document.syllabusDetection.detectedUnitCount} units · ${document.syllabusDetection.detectedTopicCount} topics`
+                                      ? `Detected ${document.syllabusDetection.detectedUnitCount} units · ${document.syllabusDetection.detectedTopicCount} topics${document.syllabusDetection.detectedCourseOutcomeCount ? ` · ${document.syllabusDetection.detectedCourseOutcomeCount} course outcomes` : ""}${document.syllabusDetection.courseCode ? ` · ${document.syllabusDetection.courseCode}` : ""}`
                                       : document.syllabusDetection.status ===
                                           "processing"
                                         ? "Processing — units/topics detected after text extraction"
@@ -1133,7 +1183,7 @@ export default function StaffSubjectDetailPage() {
                                 </span>
                                 {document.processingStatus === "failed" &&
                                   document.processingError && (
-                                    <p className="mt-1 max-w-xs text-xs text-danger">
+                                    <p className="mt-1 max-w-xs break-words text-xs text-danger">
                                       {document.processingError}
                                     </p>
                                   )}

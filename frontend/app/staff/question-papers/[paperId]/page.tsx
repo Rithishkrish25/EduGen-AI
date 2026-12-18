@@ -800,9 +800,9 @@ export default function QuestionPaperDetailPage() {
         ) : !paper ? (
           <p className="text-sm text-muted">Question paper not found.</p>
         ) : (
-          <div className="flex flex-col gap-6">
+          <div className="flex min-w-0 flex-col gap-6">
             {paper.status === "draft" && (
-              <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
+              <div className="min-w-0 rounded-lg border border-warning/30 bg-warning/10 p-4">
                 <div className="flex flex-col gap-1">
                   <p className="text-sm font-semibold text-warning">
                     Faculty Review Required
@@ -842,15 +842,15 @@ export default function QuestionPaperDetailPage() {
               </div>
             )}
 
-            <div className="rounded-lg border border-border bg-background p-5">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-semibold text-foreground">
-                      {paper.exam_title} - {paper.set_name}
-                    </h2>
+            <div className="min-w-0 rounded-lg border border-border bg-background p-4 sm:p-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                <div className="min-w-0 w-full lg:flex-1">
+                  <h2 className="break-words text-base font-semibold leading-snug text-foreground">
+                    {paper.exam_title} - {paper.set_name}
+                  </h2>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
                     <span
-                      className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${
+                      className={`inline-flex max-w-full items-center whitespace-normal break-words rounded-lg px-2 py-0.5 text-left text-xs font-medium capitalize leading-snug sm:rounded-full ${
                         paper.status === "approved"
                           ? "bg-success/10 text-success"
                           : paper.status === "archived"
@@ -861,18 +861,18 @@ export default function QuestionPaperDetailPage() {
                       {paper.status}
                     </span>
 
-                    <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                    <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-primary/20 bg-primary/10 px-2 py-0.5 text-left text-xs font-medium leading-snug text-primary sm:rounded-full">
                       Source: {sourceLabel}
                     </span>
 
                     {regulationLabel && (
-                      <span className="rounded-full border border-success/20 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
+                      <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-success/20 bg-success/10 px-2 py-0.5 text-left text-xs font-medium leading-snug text-success sm:rounded-full">
                         {regulationLabel}
                       </span>
                     )}
 
                     {internalTestLabel && (
-                      <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                      <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs font-medium leading-snug text-foreground sm:rounded-full">
                         {internalTestLabel}
                       </span>
                     )}
@@ -897,7 +897,7 @@ export default function QuestionPaperDetailPage() {
                       ))}
                     </div>
                   )}
-                  <p className="mt-1.5 text-xs text-muted">
+                  <p className="mt-1.5 break-words text-xs text-muted">
                     {paper.exam_type} - {paper.department_name}
                     {paper.year_label ? ` - ${paper.year_label}` : ""}
                     {paper.semester_label ? ` - ${paper.semester_label}` : ""}
@@ -936,7 +936,7 @@ export default function QuestionPaperDetailPage() {
                     </div>
                   </div>
 
-                  <p className="mt-2 text-xs text-muted">
+                  <p className="mt-2 break-words text-xs text-muted">
                     {sourceDescription}
                   </p>
 
@@ -966,14 +966,14 @@ export default function QuestionPaperDetailPage() {
                   )}
 
                   {paper.instructions && (
-                    <p className="mt-2 text-sm text-foreground">{paper.instructions}</p>
+                    <p className="mt-2 break-words text-sm text-foreground">{paper.instructions}</p>
                   )}
                 </div>
-                <div className="flex shrink-0 flex-col items-end gap-2 text-sm">
-                  <div className="flex flex-wrap justify-end gap-2">
+                <div className="flex w-full min-w-0 flex-col gap-2 text-sm lg:w-auto lg:shrink-0 lg:items-end">
+                  <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:flex-wrap lg:justify-end">
                     <Link
                       href={`/staff/question-papers/${paperId}/print`}
-                      className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-primary/5"
+                      className="flex min-w-0 items-center justify-center whitespace-normal break-words rounded-md border border-border px-3 py-2 text-center text-xs font-medium leading-snug text-foreground hover:bg-primary/5 sm:py-1.5"
                     >
                       Print
                     </Link>
@@ -981,7 +981,7 @@ export default function QuestionPaperDetailPage() {
                       type="button"
                       disabled={exportingPdf}
                       onClick={handleExportPdf}
-                      className="rounded-md border border-primary px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-60"
+                      className="flex min-w-0 items-center justify-center whitespace-normal break-words rounded-md border border-primary px-3 py-2 text-center text-xs font-medium leading-snug text-primary hover:bg-primary/5 disabled:opacity-60 sm:py-1.5"
                     >
                       {exportingPdf ? "Exporting..." : "Export PDF"}
                     </button>
@@ -989,7 +989,7 @@ export default function QuestionPaperDetailPage() {
                       type="button"
                       disabled={exportingDocx}
                       onClick={handleExportDocx}
-                      className="rounded-md border border-primary px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-60"
+                      className="flex min-w-0 items-center justify-center whitespace-normal break-words rounded-md border border-primary px-3 py-2 text-center text-xs font-medium leading-snug text-primary hover:bg-primary/5 disabled:opacity-60 sm:py-1.5"
                     >
                       {exportingDocx ? "Exporting..." : "Export Word"}
                     </button>
@@ -997,17 +997,17 @@ export default function QuestionPaperDetailPage() {
                       type="button"
                       disabled={exportingAnswerKeyPdf}
                       onClick={handleExportAnswerKeyPdf}
-                      className="rounded-md border border-primary px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-60"
+                      className="flex min-w-0 items-center justify-center whitespace-normal break-words rounded-md border border-primary px-3 py-2 text-center text-xs font-medium leading-snug text-primary hover:bg-primary/5 disabled:opacity-60 sm:py-1.5"
                     >
                       {exportingAnswerKeyPdf ? "Exporting..." : "Export Answer Key PDF"}
                     </button>
                   </div>
                   {paper.status === "draft" && (
-                    <div className="flex gap-2">
+                    <div className="grid w-full grid-cols-2 gap-2 sm:flex lg:justify-end">
                       <button
                         type="button"
                         onClick={openEditDetails}
-                        className="rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-primary/5"
+                        className="col-span-2 min-w-0 whitespace-normal break-words rounded-md border border-border px-3 py-2 text-center text-xs leading-snug text-foreground hover:bg-primary/5 sm:col-span-1 sm:py-1.5"
                       >
                         Edit Details
                       </button>
@@ -1015,7 +1015,7 @@ export default function QuestionPaperDetailPage() {
                         type="button"
                         disabled={approving}
                         onClick={handleApprove}
-                        className="rounded-md bg-success px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-60"
+                        className="col-span-2 min-w-0 whitespace-normal break-words rounded-md bg-success px-3 py-2 text-center text-xs font-medium leading-snug text-white hover:opacity-90 disabled:opacity-60 sm:col-span-1 sm:py-1.5"
                       >
                         {approving ? "Approving..." : "Approve Paper"}
                       </button>
@@ -1046,7 +1046,7 @@ export default function QuestionPaperDetailPage() {
                       id="detailsExamTitle"
                       value={detailsExamTitle}
                       onChange={(e) => setDetailsExamTitle(e.target.value)}
-                      className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                      className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                     />
                   </FormField>
                   <FormField label="Exam Date" htmlFor="detailsExamDate">
@@ -1055,7 +1055,7 @@ export default function QuestionPaperDetailPage() {
                       type="date"
                       value={detailsExamDate}
                       onChange={(e) => setDetailsExamDate(e.target.value)}
-                      className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                      className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                     />
                   </FormField>
                   <FormField label="Instructions" htmlFor="detailsInstructions">
@@ -1064,7 +1064,7 @@ export default function QuestionPaperDetailPage() {
                       rows={2}
                       value={detailsInstructions}
                       onChange={(e) => setDetailsInstructions(e.target.value)}
-                      className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                      className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                     />
                   </FormField>
                   <div className="flex gap-2">
@@ -1087,7 +1087,7 @@ export default function QuestionPaperDetailPage() {
               )}
             </div>
 
-            <div className="rounded-lg border border-border bg-background p-5">
+            <div className="min-w-0 rounded-lg border border-border bg-background p-4 sm:p-5">
               <h3 className="mb-3 text-base font-semibold text-foreground">Paper Validation & Coverage</h3>
               <div className="flex flex-col gap-3 text-sm sm:flex-row sm:flex-wrap sm:gap-6">
                 <div className="flex items-center gap-2">
@@ -1167,7 +1167,7 @@ export default function QuestionPaperDetailPage() {
                     ([coId, value]) => (
                       <span
                         key={coId}
-                        className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground"
+                        className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs font-medium leading-snug text-foreground sm:rounded-full"
                       >
                         {coLabel(coId)} {value}%
                       </span>
@@ -1222,16 +1222,16 @@ export default function QuestionPaperDetailPage() {
                     <span className="text-xs font-medium uppercase tracking-wide text-muted">
                       Subtopic Coverage
                     </span>
-                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                    <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs font-medium leading-snug text-foreground sm:rounded-full">
                       {paper.validation_report.subtopicCoverage.distinctSubtopics} subtopic(s)
                     </span>
-                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                    <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs font-medium leading-snug text-foreground sm:rounded-full">
                       {paper.validation_report.subtopicCoverage.distinctAngles} angle(s):{" "}
                       {paper.validation_report.subtopicCoverage.anglesUsed.join(", ")}
                     </span>
                   </div>
-                  <div className="mt-2 overflow-x-auto rounded-md border border-border">
-                    <table className="w-full text-left text-xs">
+                  <div className="mt-2 max-w-full overflow-x-auto rounded-md border border-border">
+                    <table className="w-full min-w-[560px] text-left text-xs">
                       <thead className="bg-surface-muted text-muted">
                         <tr>
                           <th className="px-3 py-2 font-medium">Unit</th>
@@ -1284,7 +1284,7 @@ export default function QuestionPaperDetailPage() {
               )}
             </div>
 
-            <div className="rounded-lg border border-border bg-background p-5">
+            <div className="min-w-0 rounded-lg border border-border bg-background p-4 sm:p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-foreground">Faculty Quality Review</h3>
                 {qualityReport && (
@@ -1311,9 +1311,9 @@ export default function QuestionPaperDetailPage() {
                     {qualityReport.checks.map((check) => (
                       <div
                         key={check.key}
-                        className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
+                        className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
                       >
-                        <span className="text-foreground">{check.label}</span>
+                        <span className="min-w-0 break-words text-foreground">{check.label}</span>
                         <span
                           className={`rounded-full px-2 py-0.5 text-xs font-semibold ${CHECK_STATUS_BADGE[check.status]}`}
                           title={check.message}
@@ -1367,7 +1367,7 @@ export default function QuestionPaperDetailPage() {
                   .sort((a, b) => a.display_order - b.display_order);
 
                 return (
-                  <div key={section.id} className="rounded-lg border border-border bg-background p-5">
+                  <div key={section.id} className="min-w-0 rounded-lg border border-border bg-background p-4 sm:p-5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-base font-semibold text-foreground">
                         {section.section_name}
@@ -1395,7 +1395,7 @@ export default function QuestionPaperDetailPage() {
                           return (
                             <div
                               key={question.id}
-                              className="rounded-md border border-border p-4 text-sm"
+                              className="min-w-0 rounded-md border border-border p-3 text-sm sm:p-4"
                             >
                               {editingQuestionId === question.id && questionEdit ? (
                                 <div className="flex flex-col gap-3">
@@ -1413,7 +1413,7 @@ export default function QuestionPaperDetailPage() {
                                           questionText: e.target.value,
                                         })
                                       }
-                                      className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                      className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                     />
                                   </FormField>
                                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -1426,7 +1426,7 @@ export default function QuestionPaperDetailPage() {
                                         onChange={(e) =>
                                           setQuestionEdit({ ...questionEdit, marks: e.target.value })
                                         }
-                                        className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                        className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                       />
                                     </FormField>
                                     <FormField
@@ -1442,7 +1442,7 @@ export default function QuestionPaperDetailPage() {
                                             difficulty: e.target.value as QuestionDifficulty,
                                           })
                                         }
-                                        className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                        className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                       >
                                         <option value="easy">Easy</option>
                                         <option value="medium">Medium</option>
@@ -1459,7 +1459,7 @@ export default function QuestionPaperDetailPage() {
                                             bloomLevel: e.target.value as BloomLevel,
                                           })
                                         }
-                                        className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                        className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                       >
                                         {BLOOM_LEVELS.map((level) => (
                                           <option key={level} value={level}>
@@ -1478,7 +1478,7 @@ export default function QuestionPaperDetailPage() {
                                             courseOutcomeId: e.target.value,
                                           })
                                         }
-                                        className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                        className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                       >
                                         <option value="">No CO</option>
                                         {courseOutcomes.map((co) => (
@@ -1498,7 +1498,7 @@ export default function QuestionPaperDetailPage() {
                                             unitId: e.target.value,
                                           })
                                         }
-                                        className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                        className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                       >
                                         <option value="">No unit</option>
                                         {units.map((unit) => (
@@ -1604,7 +1604,7 @@ export default function QuestionPaperDetailPage() {
                                             </div>
                                           )}
 
-                                        <p className="text-foreground">
+                                        <p className="break-words text-foreground">
                                           <span className="font-semibold">
                                             {questionDisplayLabel(
                                               question,
@@ -1618,7 +1618,7 @@ export default function QuestionPaperDetailPage() {
                                   })()}
                                   <div className="mt-2 flex flex-wrap gap-1.5">
                                     {question.marks !== 2 && (
-                                      <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs font-medium text-foreground">
+                                      <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs font-medium leading-snug text-foreground sm:rounded-full">
                                         {question.marks} marks
                                       </span>
                                     )}
@@ -1630,10 +1630,10 @@ export default function QuestionPaperDetailPage() {
                                     <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
                                       {question.bloom_level}
                                     </span>
-                                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs text-muted">
+                                    <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs leading-snug text-muted sm:rounded-full">
                                       {coLabel(question.course_outcome_id)}
                                     </span>
-                                    <span className="rounded-full border border-border bg-surface-muted px-2 py-0.5 text-xs text-muted">
+                                    <span className="inline-flex max-w-full items-center whitespace-normal break-words rounded-lg border border-border bg-surface-muted px-2 py-0.5 text-left text-xs leading-snug text-muted sm:rounded-full">
                                       {regulationInfo?.regulation === "2025" ||
                                       regulationInfo?.regulation === "2026"
                                         ? "CO-driven"
@@ -1688,7 +1688,7 @@ export default function QuestionPaperDetailPage() {
                                               modelAnswer: e.target.value,
                                             })
                                           }
-                                          className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                          className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                         />
                                       </FormField>
                                       <FormField
@@ -1705,7 +1705,7 @@ export default function QuestionPaperDetailPage() {
                                               keyPoints: e.target.value,
                                             })
                                           }
-                                          className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                          className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                         />
                                       </FormField>
                                       <FormField
@@ -1722,7 +1722,7 @@ export default function QuestionPaperDetailPage() {
                                               marksBreakdown: e.target.value,
                                             })
                                           }
-                                          className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                          className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                         />
                                       </FormField>
                                       <FormField
@@ -1738,7 +1738,7 @@ export default function QuestionPaperDetailPage() {
                                               expectedDiagramOrFormula: e.target.value,
                                             })
                                           }
-                                          className="rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
+                                          className="w-full min-w-0 rounded-md border border-border px-3 py-2 text-sm outline-none focus:border-primary"
                                         />
                                       </FormField>
                                       <div className="flex gap-2">
@@ -1764,7 +1764,7 @@ export default function QuestionPaperDetailPage() {
                                       <p className="text-xs font-medium uppercase text-muted">
                                         Answer Key
                                       </p>
-                                      <p className="mt-1 whitespace-pre-wrap text-foreground">
+                                      <p className="mt-1 whitespace-pre-wrap break-words text-foreground">
                                         {answerKey.model_answer}
                                       </p>
                                       <ul className="mt-1 list-disc pl-4 text-xs text-muted">
@@ -1797,14 +1797,14 @@ export default function QuestionPaperDetailPage() {
                 );
               })}
 
-            <div className="rounded-lg border border-border bg-background p-5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-semibold text-foreground">Answer Key</h3>
+            <div className="min-w-0 rounded-lg border border-border bg-background p-4 sm:p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h3 className="min-w-0 break-words text-base font-semibold text-foreground">Answer Key</h3>
                 <button
                   type="button"
                   disabled={generatingKeys}
                   onClick={handleGenerateAnswerKeys}
-                  className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+                  className="w-full whitespace-normal break-words rounded-md bg-primary px-4 py-2 text-center text-sm font-medium leading-snug text-primary-foreground hover:opacity-90 disabled:opacity-60 sm:w-auto"
                 >
                   {generatingKeys ? "Generating..." : "Generate Answer Key"}
                 </button>

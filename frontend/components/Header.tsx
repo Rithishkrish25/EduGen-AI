@@ -31,8 +31,8 @@ export default function Header({ title, role, links = [] }: HeaderProps) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
-      <div className="flex h-16 items-center justify-between px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex h-16 min-w-0 items-center justify-between gap-2 px-4 sm:gap-3 sm:px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           {links.length > 0 && (
             <button
               type="button"
@@ -86,7 +86,7 @@ export default function Header({ title, role, links = [] }: HeaderProps) {
             type="button"
             onClick={handleLogout}
             disabled={loggingOut}
-            className="rounded-sm border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:border-primary/40 hover:bg-primary/5 disabled:opacity-60"
+            className="shrink-0 whitespace-nowrap rounded-sm border border-border px-2.5 py-1.5 text-sm font-medium text-foreground hover:border-primary/40 hover:bg-primary/5 disabled:opacity-60 sm:px-3"
           >
             {loggingOut ? "Logging out..." : "Logout"}
           </button>

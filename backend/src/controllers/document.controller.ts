@@ -124,7 +124,7 @@ export async function uploadDocumentHandler(
     });
 
     const startedAt = Date.now();
-    await processDocument(document.id);
+    const processing = await processDocument(document.id);
 
     const processed = await getDocumentById(document.id);
     await recordAiUsage({
@@ -137,7 +137,21 @@ export async function uploadDocumentHandler(
       errorType: processed?.processing_status === "failed" ? "processing_failed" : null,
     });
 
-    res.status(201).json({ success: true, document: toSafeDocument(processed ?? document) });
+    // The document row exists even when processing failed, so the
+    // upload itself is 201 — but the message must say plainly when
+    // processing failed (and why), never a false "uploaded fine".
+    const failed = processed?.processing_status === "failed";
+    res.status(201).json({
+      success: true,
+      message: failed
+        ? `Document saved, but processing failed: ${processing.error ?? processed?.processing_error ?? "unknown error"} Fix the file and use Reprocess, or delete it and re-upload.`
+        : (processing.syllabusDetection?.message ??
+          "Document uploaded and processed successfully"),
+      document: {
+        ...toSafeDocument(processed ?? document),
+        syllabusDetection: processing.syllabusDetection,
+      },
+    });
   } catch (error) {
     handleKnownError(error, res, next);
   }
@@ -227,7 +241,7 @@ export async function reprocessDocumentHandler(
     }
 
     const startedAt = Date.now();
-    await processDocument(documentId);
+    const processing = await processDocument(documentId);
 
     const updated = await getDocumentById(documentId);
     await recordAiUsage({
@@ -240,7 +254,18 @@ export async function reprocessDocumentHandler(
       errorType: updated?.processing_status === "failed" ? "processing_failed" : null,
     });
 
-    res.json({ success: true, document: toSafeDocument(updated!) });
+    const failed = updated?.processing_status === "failed";
+    res.json({
+      success: true,
+      message: failed
+        ? `Reprocessing failed: ${processing.error ?? updated?.processing_error ?? "unknown error"}`
+        : (processing.syllabusDetection?.message ??
+          "Document reprocessing complete"),
+      document: {
+        ...toSafeDocument(updated!),
+        syllabusDetection: processing.syllabusDetection,
+      },
+    });
   } catch (error) {
     handleKnownError(error, res, next);
   }
