@@ -15,6 +15,7 @@ import {
   parseCsvAccounts,
   previewRowIssue,
 } from "@/lib/bulkAccounts";
+import { saveBlob } from "@/lib/saveBlob";
 
 const STATUS_STYLES: Record<string, string> = {
   created: "bg-emerald-50 text-emerald-800 border-emerald-200",
@@ -70,19 +71,17 @@ export default function AdminBulkAccountsPage() {
     }
   }
 
-  function downloadCredentials() {
+  async function downloadCredentials() {
     if (!result) return;
     const blob = new Blob([buildCredentialsCsv(result.results)], {
       type: "text/csv;charset=utf-8",
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = result.demo
-      ? "edugen-demo-credentials.csv"
-      : "edugen-temporary-credentials.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(
+      blob,
+      result.demo
+        ? "edugen-demo-credentials.csv"
+        : "edugen-temporary-credentials.csv"
+    );
   }
 
   return (

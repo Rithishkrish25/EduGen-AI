@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { listEnrollableStudents, EnrollableStudent, ManualStudentEntry, parsePdfStudentList } from "@/lib/assignmentApi";
 import { parseStudentList, STUDENT_LIST_CSV_TEMPLATE } from "@/lib/studentListParse";
+import { saveBlob } from "@/lib/saveBlob";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -55,14 +56,9 @@ export function AssignmentStudentSection({
 
   const MAX_MANUAL = 500;
 
-  function downloadCsvTemplate() {
+  async function downloadCsvTemplate() {
     const blob = new Blob([STUDENT_LIST_CSV_TEMPLATE], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "student-list-template.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(blob, "student-list-template.csv");
   }
 
   // ── Validation — pure derivation from manualStudents, no useEffect ──────────

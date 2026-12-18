@@ -2,251 +2,489 @@ import { Response } from 'express';
 import {
   createPdfDocument,
   finalizePdf,
-  sendPdfBuffer,
   sanitizeFilename,
-  useLatinFont,
+  sendPdfBuffer,
 } from './pdf.service';
 import type { AssignmentRow, StudentPaperDetail } from './assignmentGeneration.service';
+import {
+  INSTITUTION_NAME,
+  INSTITUTION_TYPE,
+  assignmentDetailRows,
+  departmentHeading,
+  instructionsText,
+  questionMeta,
+  questionTextOrPlaceholder,
+  sortedQuestions,
+  uniformTotalMarks,
+  type AssignmentSubjectInfo,
+  type AssignmentUnitMap,
+} from './assignmentFormat';
 
-/* -------------------------------------------------------------------------- */
-/* Constants                                                                  */
-/* -------------------------------------------------------------------------- */
+export { INSTITUTION_NAME, INSTITUTION_TYPE };
 
-export const INSTITUTION_NAME = 'RAMCO INSTITUTE OF TECHNOLOGY';
-export const INSTITUTION_TYPE = 'AN AUTONOMOUS INSTITUTE';
+type SubjectInfo = Required<
+  Pick<AssignmentSubjectInfo, 'id' | 'subject_name' | 'subject_code'>
+> &
+  AssignmentSubjectInfo;
+type UnitMap = AssignmentUnitMap;
+type PdfDoc = ReturnType<typeof createPdfDocument>;
 
-/* -------------------------------------------------------------------------- */
-/* Local types                                                                 */
-/* -------------------------------------------------------------------------- */
+/* Layout constants — reference assignment-sheet template proportions. */
+const MARGIN_H = 40;
+const MARGIN_V = 40;
+const COL_NO_W = 32;
+const COL_REG_W = 90;
+const COL_NAME_W = 110;
+const CELL_PAD_H = 4;
+const CELL_PAD_V = 5;
 
-interface SubjectInfo {
-  id: string;
-  subject_name: string;
-  subject_code: string;
-  department_name: string;
-  semester: number;
+const FS_INST_NAME = 14;
+const FS_INST_TYPE = 10;
+const FS_DEPT = 10.5;
+const FS_SHEET_TITLE = 11;
+const FS_DETAIL = 9.5;
+const FS_TH = 9;
+const FS_TD = 9;
+const TD_LINE_GAP = 0.8;
+
+/* Times, matching the institutional question paper. */
+function useCollegeFont(doc: PdfDoc, bold = false, italic = false): void {
+  if (bold && italic) doc.font('Times-BoldItalic');
+  else if (bold) doc.font('Times-Bold');
+  else if (italic) doc.font('Times-Italic');
+  else doc.font('Times-Roman');
 }
 
-type UnitMap = Map<string, { unit_number: number; unit_title: string }>;
-
-/* -------------------------------------------------------------------------- */
-/* Purpose label mapping                                                       */
-/* -------------------------------------------------------------------------- */
-
-const PURPOSE_LABELS: Record<string, string> = {
-  iat_1:    'IAT 1',
-  iat_2:    'IAT 2',
-  general:  'General',
-  syllabus: 'Syllabus',
-};
-
-/* -------------------------------------------------------------------------- */
-/* Layout constants — tuned to match reference template                        */
-/* -------------------------------------------------------------------------- */
-
-// A4 at 72dpi:  595.28 × 841.89 pt
-// Margins matching reference (narrower than default to fit the wide table)
-const MARGIN_H = 40;   // left/right
-const MARGIN_V = 40;   // top/bottom
-
-// Table column widths (pt) — reference proportions: ~5 / 18 / 22 / 55
-// Total content width at MARGIN_H=40: 595.28 - 80 = 515.28 pt
-const COL_NO_W   = 26;   //  ~5 %
-const COL_REG_W  = 90;   // ~17 %
-const COL_NAME_W = 110;  // ~21 %
-// COL_PROB_W = contentW - 26 - 90 - 110  (computed dynamically)
-
-const CELL_PAD_H = 4;    // horizontal padding inside each cell
-const CELL_PAD_V = 5;    // vertical padding inside each cell
-
-// Font sizes
-const FS_INST_NAME  = 14;   // "RAMCO INSTITUTE OF TECHNOLOGY"
-const FS_INST_TYPE  = 10;   // "AN AUTONOMOUS INSTITUTE"
-const FS_SHEET_TITLE = 11;  // "ASSIGNMENT SHEET"
-const FS_DETAIL     = 9;    // academic details block
-const FS_TH         = 9;    // table header
-const FS_TD         = 8.5;  // table body
-
-// Approximate character width for line-wrap estimation at FS_TD
-const CHAR_WIDTH_TD = 4.6;
-
-// Line height multiplier
-const LINE_H = 11.5;   // pt per line at FS_TD
-
-/* -------------------------------------------------------------------------- */
-/* Helper: estimate lines needed to render text in a given column width        */
-/* -------------------------------------------------------------------------- */
-
-function estimateLines(text: string, colW: number): number {
-  const usable = Math.max(1, colW - CELL_PAD_H * 2);
-  const charsPerLine = Math.max(1, Math.floor(usable / CHAR_WIDTH_TD));
-  return text
-    .split('\n')
-    .reduce((sum, seg) => sum + Math.ceil(Math.max(1, seg.length) / charsPerLine), 0);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Helper: thin horizontal rule                                                */
-/* -------------------------------------------------------------------------- */
-
-function hRule(doc: PDFKit.PDFDocument, lineWidth = 0.5): void {
+function hRule(doc: PdfDoc): void {
   doc
     .save()
-    .lineWidth(lineWidth)
+    .lineWidth(0.5)
     .moveTo(doc.page.margins.left, doc.y)
     .lineTo(doc.page.width - doc.page.margins.right, doc.y)
     .stroke()
     .restore();
 }
 
-/* -------------------------------------------------------------------------- */
-/* Helper: draw the 4-column table header row                                  */
-/* -------------------------------------------------------------------------- */
+/**
+ * Real measured height of cell text at the body font — replaces the old
+ * character-count estimate, which under-measured wide text and let it
+ * overflow the row borders.
+ */
+function cellTextHeight(doc: PdfDoc, text: string, colW: number): number {
+  useCollegeFont(doc, false);
+  doc.fontSize(FS_TD);
+  return doc.heightOfString(text, {
+    width: colW - CELL_PAD_H * 2,
+    lineGap: TD_LINE_GAP,
+  });
+}
 
 function drawTableHeader(
-  doc: PDFKit.PDFDocument,
+  doc: PdfDoc,
   x: number,
   y: number,
-  colWidths: [number, number, number, number],
-): void {
-  const [w0, w1, w2, w3] = colWidths;
-  const totalW = w0 + w1 + w2 + w3;
-  const h = FS_TH + CELL_PAD_V * 2 + 2;
-
-  // Light grey background
-  doc.save().lineWidth(0.5);
-  doc.rect(x, y, totalW, h).fillAndStroke('#D9D9D9', '#000000');
-  doc.restore();
-
-  useLatinFont(doc, true);
-  doc.fontSize(FS_TH).fillColor('#000000');
-
-  const ty = y + CELL_PAD_V;
-  doc.text('Sl. No',               x + CELL_PAD_H,              ty, { width: w0 - CELL_PAD_H * 2, lineBreak: false });
-  doc.text('Register Number',      x + w0 + CELL_PAD_H,         ty, { width: w1 - CELL_PAD_H * 2, lineBreak: false });
-  doc.text('Name of the Student',  x + w0 + w1 + CELL_PAD_H,    ty, { width: w2 - CELL_PAD_H * 2, lineBreak: false });
-  doc.text('Individual Problems',  x + w0 + w1 + w2 + CELL_PAD_H, ty, { width: w3 - CELL_PAD_H * 2, lineBreak: false });
-}
-
-/* -------------------------------------------------------------------------- */
-/* Helper: compute row height for one student                                  */
-/* -------------------------------------------------------------------------- */
-
-function rowHeight(
-  problemsText: string,
-  studentName: string,
   colWidths: [number, number, number, number],
 ): number {
-  const [, , w2, w3] = colWidths;
-  const probLines = estimateLines(problemsText, w3);
-  const nameLines = estimateLines(studentName,  w2);
-  const lines = Math.max(probLines, nameLines, 1);
-  return lines * LINE_H + CELL_PAD_V * 2;
+  const [w0, w1, w2, w3] = colWidths;
+  const totalW = w0 + w1 + w2 + w3;
+
+  const headings = [
+    'Sl. No',
+    'Register Number',
+    'Name of the Student',
+    'Individual Problems',
+  ];
+  const h = tableHeaderHeight(doc, colWidths);
+
+  doc.save().lineWidth(0.5);
+  doc.rect(x, y, totalW, h).fillAndStroke('#D9D9D9', '#000000');
+  // Vertical dividers inside the header band.
+  doc.moveTo(x + w0, y).lineTo(x + w0, y + h).stroke();
+  doc.moveTo(x + w0 + w1, y).lineTo(x + w0 + w1, y + h).stroke();
+  doc.moveTo(x + w0 + w1 + w2, y).lineTo(x + w0 + w1 + w2, y + h).stroke();
+  doc.restore();
+
+  useCollegeFont(doc, true);
+  doc.fontSize(FS_TH).fillColor('#000000');
+  const ty = y + CELL_PAD_V;
+  doc.text(headings[0], x + CELL_PAD_H, ty, {
+    width: w0 - CELL_PAD_H * 2,
+    lineGap: TD_LINE_GAP,
+  });
+  doc.text(headings[1], x + w0 + CELL_PAD_H, ty, {
+    width: w1 - CELL_PAD_H * 2,
+    lineGap: TD_LINE_GAP,
+  });
+  doc.text(headings[2], x + w0 + w1 + CELL_PAD_H, ty, {
+    width: w2 - CELL_PAD_H * 2,
+    lineGap: TD_LINE_GAP,
+  });
+  doc.text(headings[3], x + w0 + w1 + w2 + CELL_PAD_H, ty, {
+    width: w3 - CELL_PAD_H * 2,
+    lineGap: TD_LINE_GAP,
+  });
+  return h;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Helper: draw one student data row                                            */
-/* -------------------------------------------------------------------------- */
-
-function drawTableRow(
-  doc: PDFKit.PDFDocument,
+/** One bordered row (or one page-slice of a split row). */
+function drawRowSlice(
+  doc: PdfDoc,
   x: number,
   y: number,
   colWidths: [number, number, number, number],
-  rowNo: number,
-  registerNumber: string | null,
-  studentName: string,
-  problemsText: string,
+  cells: { slNo: string; register: string; name: string; problems: string },
   rowH: number,
 ): void {
   const [w0, w1, w2, w3] = colWidths;
   const totalW = w0 + w1 + w2 + w3;
 
-  // Outer border
   doc.save().lineWidth(0.5);
   doc.rect(x, y, totalW, rowH).stroke();
-
-  // Vertical dividers
-  doc.moveTo(x + w0,           y).lineTo(x + w0,           y + rowH).stroke();
-  doc.moveTo(x + w0 + w1,      y).lineTo(x + w0 + w1,      y + rowH).stroke();
+  doc.moveTo(x + w0, y).lineTo(x + w0, y + rowH).stroke();
+  doc.moveTo(x + w0 + w1, y).lineTo(x + w0 + w1, y + rowH).stroke();
   doc.moveTo(x + w0 + w1 + w2, y).lineTo(x + w0 + w1 + w2, y + rowH).stroke();
   doc.restore();
 
   const ty = y + CELL_PAD_V;
-
-  useLatinFont(doc, false);
+  useCollegeFont(doc, false);
   doc.fontSize(FS_TD).fillColor('#000000');
-
-  // Sl. No — centred horizontally
-  doc.text(
-    `${rowNo}.`,
-    x + CELL_PAD_H,
-    ty,
-    { width: w0 - CELL_PAD_H * 2, align: 'left', lineBreak: false },
-  );
-
-  // Register Number
-  doc.text(
-    registerNumber ?? '—',
-    x + w0 + CELL_PAD_H,
-    ty,
-    { width: w1 - CELL_PAD_H * 2 },
-  );
-
-  // Name of the Student
-  doc.text(
-    studentName,
-    x + w0 + w1 + CELL_PAD_H,
-    ty,
-    { width: w2 - CELL_PAD_H * 2 },
-  );
-
-  // Individual Problems
-  doc.text(
-    problemsText,
-    x + w0 + w1 + w2 + CELL_PAD_H,
-    ty,
-    { width: w3 - CELL_PAD_H * 2 },
-  );
+  if (cells.slNo) {
+    doc.text(cells.slNo, x + CELL_PAD_H, ty, {
+      width: w0 - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+  }
+  if (cells.register) {
+    doc.text(cells.register, x + w0 + CELL_PAD_H, ty, {
+      width: w1 - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+  }
+  if (cells.name) {
+    doc.text(cells.name, x + w0 + w1 + CELL_PAD_H, ty, {
+      width: w2 - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+  }
+  if (cells.problems) {
+    doc.text(cells.problems, x + w0 + w1 + w2 + CELL_PAD_H, ty, {
+      width: w3 - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+  }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Helper: build numbered problems text                                        */
-/* -------------------------------------------------------------------------- */
-
-function buildProblemsText(paper: StudentPaperDetail): string {
-  const sorted = [...paper.questions].sort((a, b) => a.questionIndex - b.questionIndex);
-  return sorted
+/**
+ * Numbered problems for one student, each with its marks/CO meta:
+ * "1. <question> (16 Marks) [CO1]".
+ */
+function buildProblemsText(
+  paper: StudentPaperDetail,
+  unitMap: UnitMap,
+): string {
+  return sortedQuestions(paper)
     .map((q) => {
-      const text =
-        q.generationStatus === 'success' && q.questionText
-          ? q.questionText
-          : '\u2014\u2014';
-      return `${q.questionIndex}. ${text}`;
+      const meta = questionMeta(q, unitMap);
+      return `${q.questionIndex}. ${questionTextOrPlaceholder(q)}${meta ? ` ${meta}` : ''}`;
     })
     .join('\n');
 }
 
-/* -------------------------------------------------------------------------- */
-/* Main export: streamConsolidatedPdf                                          */
-/* -------------------------------------------------------------------------- */
+/**
+ * Largest word-boundary prefix of `text` whose measured height fits
+ * `budgetH` in the problems column. Returns the prefix and the rest.
+ * Binary search over word tokens; height is monotonic in prefix length.
+ */
+function splitProblemsToFit(
+  doc: PdfDoc,
+  text: string,
+  colW: number,
+  budgetH: number,
+): { head: string; rest: string } {
+  const tokens = text.match(/\S+\s*/g) ?? [];
+  if (tokens.length === 0) return { head: '', rest: '' };
+
+  let lo = 0;
+  let hi = tokens.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = tokens.slice(0, mid).join('').trimEnd();
+    if (cellTextHeight(doc, candidate, colW) <= budgetH) lo = mid;
+    else hi = mid - 1;
+  }
+  // Always make progress, even if a single word is taller than the page.
+  const take = Math.max(lo, 1);
+  return {
+    head: tokens.slice(0, take).join('').trimEnd(),
+    rest: tokens.slice(take).join('').trim(),
+  };
+}
 
 /**
- * Generate a consolidated student-wise assignment PDF that matches the
- * Ramco Institute reference template and streams it to the HTTP response.
- *
- * Layout (top to bottom):
- *   1.  Institution name     — large bold centred
- *   2.  "AN AUTONOMOUS INSTITUTE" — centred
- *   3.  Department line      — centred
- *   4.  Thin H-rule
- *   5.  "ASSIGNMENT SHEET"   — bold centred
- *   6.  Thin H-rule
- *   7.  Academic details in a two-column bordered table
- *   8.  Student-wise 4-column table (with header repeat on new pages)
- *
- * Requirements: 16.1–16.4
+ * Consolidated student-wise assignment sheet (Ramco reference format).
+ * Row heights are measured with heightOfString; a row that fits on a
+ * fresh page moves there whole, and a row taller than a page is split
+ * across pages at a word boundary with the header repeated — text can
+ * no longer overflow the row borders or run off the page.
  */
+export async function generateConsolidatedPdfBuffer(
+  papers: StudentPaperDetail[],
+  assignment: AssignmentRow,
+  subject: SubjectInfo,
+  unitMap: UnitMap,
+): Promise<Buffer> {
+  const doc = createPdfDocument();
+  doc.page.margins.left = MARGIN_H;
+  doc.page.margins.right = MARGIN_H;
+  doc.page.margins.top = MARGIN_V;
+  doc.page.margins.bottom = MARGIN_V;
+
+  const contentW = doc.page.width - MARGIN_H * 2;
+  const pageBottom = doc.page.height - MARGIN_V;
+
+  /* ── Institutional header ─────────────────────────────────────── */
+  useCollegeFont(doc, true);
+  doc.fontSize(FS_INST_NAME).text(INSTITUTION_NAME, MARGIN_H, MARGIN_V, {
+    width: contentW,
+    align: 'center',
+  });
+  doc.moveDown(0.2);
+  doc.fontSize(FS_INST_TYPE).text(INSTITUTION_TYPE, MARGIN_H, doc.y, {
+    width: contentW,
+    align: 'center',
+  });
+  const dept = departmentHeading(subject.department_name);
+  if (dept) {
+    doc.moveDown(0.15);
+    doc.fontSize(FS_DEPT).text(dept, MARGIN_H, doc.y, {
+      width: contentW,
+      align: 'center',
+    });
+  }
+  doc.moveDown(0.4);
+  hRule(doc);
+  doc.moveDown(0.4);
+  doc.fontSize(FS_SHEET_TITLE).text('ASSIGNMENT SHEET', MARGIN_H, doc.y, {
+    width: contentW,
+    align: 'center',
+  });
+  doc.moveDown(0.4);
+  hRule(doc);
+  doc.moveDown(0.5);
+
+  /* ── Academic details — two-column bordered block ─────────────── */
+  const detailRows = assignmentDetailRows(assignment, subject, {
+    maxMarks: uniformTotalMarks(papers),
+  });
+  if (assignment.instructions?.trim()) {
+    detailRows.push(['Instructions', instructionsText(assignment)]);
+  }
+
+  const labelColW = Math.floor(contentW * 0.38);
+  const valueColW = contentW - labelColW;
+  let detailY = doc.y;
+
+  for (const [label, value] of detailRows) {
+    useCollegeFont(doc, true);
+    doc.fontSize(FS_DETAIL);
+    const labelH = doc.heightOfString(label, {
+      width: labelColW - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+    useCollegeFont(doc, false);
+    const valueH = doc.heightOfString(value, {
+      width: valueColW - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+    const rh = Math.max(labelH, valueH) + CELL_PAD_V * 2;
+
+    if (detailY + rh > pageBottom) {
+      doc.addPage();
+      doc.page.margins.left = MARGIN_H;
+      doc.page.margins.right = MARGIN_H;
+      doc.page.margins.top = MARGIN_V;
+      doc.page.margins.bottom = MARGIN_V;
+      detailY = MARGIN_V;
+    }
+
+    doc.save().lineWidth(0.5);
+    doc.rect(MARGIN_H, detailY, labelColW, rh).stroke();
+    doc.rect(MARGIN_H + labelColW, detailY, valueColW, rh).stroke();
+    doc.restore();
+
+    useCollegeFont(doc, true);
+    doc.fontSize(FS_DETAIL).fillColor('#000000');
+    doc.text(label, MARGIN_H + CELL_PAD_H, detailY + CELL_PAD_V, {
+      width: labelColW - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+    useCollegeFont(doc, false);
+    doc.text(value, MARGIN_H + labelColW + CELL_PAD_H, detailY + CELL_PAD_V, {
+      width: valueColW - CELL_PAD_H * 2,
+      lineGap: TD_LINE_GAP,
+    });
+    detailY += rh;
+  }
+  doc.y = detailY + 8;
+
+  /* ── Student-wise table ───────────────────────────────────────── */
+  const sortedPapers = [...papers].sort((a, b) => a.paperIndex - b.paperIndex);
+  const colWidths: [number, number, number, number] = [
+    COL_NO_W,
+    COL_REG_W,
+    COL_NAME_W,
+    contentW - COL_NO_W - COL_REG_W - COL_NAME_W,
+  ];
+  const [, wReg, wName, wProb] = colWidths;
+
+  const startTablePage = (): void => {
+    doc.addPage();
+    doc.page.margins.left = MARGIN_H;
+    doc.page.margins.right = MARGIN_H;
+    doc.page.margins.top = MARGIN_V;
+    doc.page.margins.bottom = MARGIN_V;
+    doc.y = MARGIN_V + drawTableHeader(doc, MARGIN_H, MARGIN_V, colWidths);
+  };
+
+  // Initial header; if the details block already filled the page,
+  // the table starts on a fresh page instead of straddling the break.
+  const headerProbeH =
+    tableHeaderHeight(doc, colWidths);
+  if (doc.y + headerProbeH + 30 > pageBottom) {
+    startTablePage();
+  } else {
+    // Pin doc.y explicitly: doc.text() inside the draw calls also
+    // advances doc.y, so += would double-count the height.
+    const headerY = doc.y;
+    doc.y = headerY + drawTableHeader(doc, MARGIN_H, headerY, colWidths);
+  }
+
+  // Height available to a row on a fresh page (below the repeated header).
+  const freshPageRowBudget = pageBottom - MARGIN_V - headerProbeH;
+
+  for (const paper of sortedPapers) {
+    const register = paper.registerNumber?.trim() || '—';
+    const nameH = cellTextHeight(doc, paper.studentName, wName);
+    const regH = cellTextHeight(doc, register, wReg);
+    const identityH = Math.max(nameH, regH);
+
+    let remaining = buildProblemsText(paper, unitMap);
+    let firstSlice = true;
+
+    while (remaining || firstSlice) {
+      const problemsH = remaining
+        ? cellTextHeight(doc, remaining, wProb)
+        : 0;
+      const rowH =
+        Math.max(problemsH, firstSlice ? identityH : 0) + CELL_PAD_V * 2;
+      const availH = pageBottom - doc.y;
+
+      if (rowH <= availH) {
+        const sliceY = doc.y;
+        drawRowSlice(
+          doc,
+          MARGIN_H,
+          sliceY,
+          colWidths,
+          {
+            slNo: firstSlice ? `${paper.paperIndex}.` : '',
+            register: firstSlice ? register : '',
+            name: firstSlice ? paper.studentName : '',
+            problems: remaining,
+          },
+          rowH,
+        );
+        doc.y = sliceY + rowH;
+        remaining = '';
+        break;
+      }
+
+      // Whole row fits on a fresh page: move it there intact rather
+      // than splitting it across the break.
+      if (firstSlice && rowH <= freshPageRowBudget) {
+        startTablePage();
+        continue;
+      }
+
+      // Row is taller than a page (or this is a continuation): split
+      // the problems text at a word boundary to fill this page.
+      const minSliceH = CELL_PAD_V * 2 + FS_TD * 2;
+      if (availH < minSliceH) {
+        startTablePage();
+        continue;
+      }
+      // The identity cells must fit whole in the first slice.
+      if (
+        firstSlice &&
+        identityH + CELL_PAD_V * 2 > availH &&
+        identityH + CELL_PAD_V * 2 <= freshPageRowBudget
+      ) {
+        startTablePage();
+        continue;
+      }
+      const budgetH = availH - CELL_PAD_V * 2;
+      const { head, rest } = splitProblemsToFit(doc, remaining, wProb, budgetH);
+      if (!head) {
+        startTablePage();
+        continue;
+      }
+      const sliceH =
+        Math.max(
+          cellTextHeight(doc, head, wProb),
+          firstSlice ? identityH : 0,
+        ) +
+        CELL_PAD_V * 2;
+      const sliceY = doc.y;
+      const drawnH = Math.min(sliceH, availH);
+      drawRowSlice(
+        doc,
+        MARGIN_H,
+        sliceY,
+        colWidths,
+        {
+          slNo: firstSlice ? `${paper.paperIndex}.` : '',
+          register: firstSlice ? register : '',
+          name: firstSlice ? paper.studentName : '',
+          problems: head,
+        },
+        drawnH,
+      );
+      remaining = rest;
+      firstSlice = false;
+      if (remaining) startTablePage();
+      else doc.y = sliceY + drawnH;
+    }
+  }
+
+  return finalizePdf(doc);
+}
+
+/** Measured header height without drawing (for page-break decisions). */
+function tableHeaderHeight(
+  doc: PdfDoc,
+  colWidths: [number, number, number, number],
+): number {
+  useCollegeFont(doc, true);
+  doc.fontSize(FS_TH);
+  const headings = [
+    'Sl. No',
+    'Register Number',
+    'Name of the Student',
+    'Individual Problems',
+  ];
+  return (
+    Math.max(
+      ...headings.map((text, i) =>
+        doc.heightOfString(text, {
+          width: colWidths[i] - CELL_PAD_H * 2,
+          lineGap: TD_LINE_GAP,
+        }),
+      ),
+    ) +
+    CELL_PAD_V * 2
+  );
+}
+
 export async function streamConsolidatedPdf(
   res: Response,
   papers: StudentPaperDetail[],
@@ -254,176 +492,12 @@ export async function streamConsolidatedPdf(
   subject: SubjectInfo,
   unitMap: UnitMap,
 ): Promise<void> {
-  const doc = createPdfDocument();
-
-  // Override margins to match reference (narrower)
-  doc.page.margins.left   = MARGIN_H;
-  doc.page.margins.right  = MARGIN_H;
-  doc.page.margins.top    = MARGIN_V;
-  doc.page.margins.bottom = MARGIN_V;
-
-  const contentW = doc.page.width - MARGIN_H * 2;  // ≈ 515 pt
-
-  /* ── 1. Institution name ─────────────────────────────────────────── */
-  useLatinFont(doc, true);
-  doc.fontSize(FS_INST_NAME).text(INSTITUTION_NAME, MARGIN_H, MARGIN_V, {
-    width: contentW,
-    align: 'center',
-  });
-  doc.moveDown(0.2);
-
-  /* ── 2. Autonomous institute subtitle ───────────────────────────── */
-  useLatinFont(doc, false);
-  doc.fontSize(FS_INST_TYPE).text(INSTITUTION_TYPE, { width: contentW, align: 'center' });
-  doc.moveDown(0.2);
-
-  /* ── 3. Department line ─────────────────────────────────────────── */
-  doc.fontSize(FS_DETAIL).text(
-    `Department of ${subject.department_name}`,
-    { width: contentW, align: 'center' },
+  const buffer = await generateConsolidatedPdfBuffer(
+    papers,
+    assignment,
+    subject,
+    unitMap,
   );
-  doc.moveDown(0.4);
-
-  /* ── 4. H-rule ──────────────────────────────────────────────────── */
-  hRule(doc);
-  doc.moveDown(0.4);
-
-  /* ── 5. "ASSIGNMENT SHEET" ──────────────────────────────────────── */
-  useLatinFont(doc, true);
-  doc.fontSize(FS_SHEET_TITLE).text('ASSIGNMENT SHEET', { width: contentW, align: 'center' });
-  doc.moveDown(0.4);
-
-  /* ── 6. H-rule ──────────────────────────────────────────────────── */
-  hRule(doc);
-  doc.moveDown(0.5);
-
-  /* ── 7. Academic details — two-column bordered block ───────────── */
-  const purposeLabel = PURPOSE_LABELS[assignment.purpose] ?? assignment.purpose;
-
-  const detailLines: Array<[string, string]> = [
-    ['Degree, Semester & Branch',
-     `B.Tech, ${romanSemester(subject.semester)} Semester & ${subject.department_name}`],
-    ['Course Code & Title',
-     `${subject.subject_code} & ${subject.subject_name.toUpperCase()}`],
-    ['Assignment No. & Purpose', `${assignment.assignmentName} (${purposeLabel})`],
-  ];
-
-  if (assignment.dueDate) {
-    detailLines.push(['Due Date', assignment.dueDate]);
-  }
-
-  if (assignment.instructions) {
-    detailLines.push(['Instructions', assignment.instructions]);
-  }
-
-  const labelColW = Math.floor(contentW * 0.38);
-  const valueColW = contentW - labelColW;
-  const detailRowH = FS_DETAIL + CELL_PAD_V * 2;
-  let detailY = doc.y;
-  const detailX = MARGIN_H;
-
-  doc.save().lineWidth(0.5);
-  useLatinFont(doc, false);
-  doc.fontSize(FS_DETAIL).fillColor('#000000');
-
-  for (const [label, value] of detailLines) {
-    // Estimate height for this row (value may wrap)
-    const valueLines = Math.max(
-      1,
-      Math.ceil(value.length / Math.floor((valueColW - CELL_PAD_H * 2) / (CHAR_WIDTH_TD + 0.2))),
-    );
-    const rh = Math.max(detailRowH, valueLines * (FS_DETAIL + 2) + CELL_PAD_V * 2);
-
-    doc.rect(detailX,             detailY, labelColW, rh).stroke();
-    doc.rect(detailX + labelColW, detailY, valueColW, rh).stroke();
-
-    useLatinFont(doc, true);
-    doc.text(label, detailX + CELL_PAD_H, detailY + CELL_PAD_V, {
-      width: labelColW - CELL_PAD_H * 2,
-    });
-
-    useLatinFont(doc, false);
-    doc.text(value, detailX + labelColW + CELL_PAD_H, detailY + CELL_PAD_V, {
-      width: valueColW - CELL_PAD_H * 2,
-    });
-
-    detailY += rh;
-  }
-  doc.restore();
-
-  doc.y = detailY + 8;
-
-  /* ── 8. Student-wise table ──────────────────────────────────────── */
-  const sortedPapers = [...papers].sort((a, b) => a.paperIndex - b.paperIndex);
-
-  const colProblemsW = contentW - COL_NO_W - COL_REG_W - COL_NAME_W;
-  const colWidths: [number, number, number, number] = [
-    COL_NO_W,
-    COL_REG_W,
-    COL_NAME_W,
-    colProblemsW,
-  ];
-
-  const thH = FS_TH + CELL_PAD_V * 2 + 2;
-
-  // Draw initial header
-  let tableX = MARGIN_H;
-  let tableY = doc.y;
-
-  drawTableHeader(doc, tableX, tableY, colWidths);
-  tableY += thH;
-  doc.y = tableY;
-
-  const pageBottom = doc.page.height - MARGIN_V;
-
-  for (const paper of sortedPapers) {
-    const problemsText = buildProblemsText(paper);
-    const rh = rowHeight(problemsText, paper.studentName, colWidths);
-    const minSliceH = LINE_H * 2 + CELL_PAD_V * 2; // at least 2 lines before breaking
-
-    // If not enough room for even a minimal slice, start a new page
-    if (doc.y + minSliceH > pageBottom) {
-      doc.addPage();
-      // Reset margins on new page
-      doc.page.margins.left   = MARGIN_H;
-      doc.page.margins.right  = MARGIN_H;
-      doc.page.margins.top    = MARGIN_V;
-      doc.page.margins.bottom = MARGIN_V;
-      tableY = MARGIN_V;
-      drawTableHeader(doc, MARGIN_H, tableY, colWidths);
-      tableY += thH;
-      doc.y = tableY;
-    }
-
-    drawTableRow(
-      doc,
-      MARGIN_H,
-      doc.y,
-      colWidths,
-      paper.paperIndex,
-      paper.registerNumber,
-      paper.studentName,
-      problemsText,
-      rh,
-    );
-
-    doc.y += rh;
-  }
-
-  /* ── Finalise ───────────────────────────────────────────────────── */
-  const buffer = await finalizePdf(doc);
   const safeName = sanitizeFilename(assignment.assignmentName);
   sendPdfBuffer(res, buffer, `assignment_${safeName}_consolidated`);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Utility: ordinal roman numeral for semester number (I–VIII)                 */
-/* -------------------------------------------------------------------------- */
-
-function romanSemester(n: number): string {
-  const map: Record<number, string> = {
-    1: 'I', 2: 'II', 3: 'III', 4: 'IV',
-    5: 'V', 6: 'VI', 7: 'VII', 8: 'VIII',
-  };
-  return map[n] ?? String(n);
 }

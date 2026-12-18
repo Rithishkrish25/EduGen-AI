@@ -23,6 +23,7 @@ import {
   useNow,
 } from "@/components/ClassAssignmentUI";
 import { ApiError } from "@/lib/api";
+import { saveBlob } from "@/lib/saveBlob";
 import {
   ALLOWED_TYPE_SHORT,
   ClassAssignment,
@@ -315,7 +316,7 @@ export default function StaffClassAssignmentDetailPage() {
     );
   }
 
-  function handleExportCsv() {
+  async function handleExportCsv() {
     if (!assignment) return;
     const header = [
       "Student name",
@@ -346,15 +347,11 @@ export default function StaffClassAssignmentDetailPage() {
     const csv = [header, ...rows]
       .map((row) => row.map(csvCell).join(","))
       .join("\r\n");
-    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${assignment.title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "assignment"}-roster.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    await saveBlob(
+      blob,
+      `${assignment.title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "assignment"}-roster.csv`
+    );
   }
 
   return (

@@ -6,6 +6,9 @@ import {
 import { DEMO_MODE_ENABLED, parseAdminSetupStatus } from "./mode";
 import type { AdminSetupStatus } from "./mode";
 import type { SyllabusDetection } from "./syllabus";
+import { saveBlob } from "./saveBlob";
+
+export { saveBlob } from "./saveBlob";
 
 export type { AdminSetupStatus } from "./mode";
 
@@ -111,14 +114,10 @@ export async function downloadFile(
       ],
       { type: "text/plain" }
     );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename.replace(/\.(pdf|docx|xlsx|zip)$/i, "") + "-demo.txt";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    await saveBlob(
+      blob,
+      filename.replace(/\.(pdf|docx|xlsx|zip)$/i, "") + "-demo.txt"
+    );
     return;
   }
 
@@ -145,17 +144,10 @@ export async function downloadFile(
   }
 
   const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-
-  URL.revokeObjectURL(url);
+  // saveBlob streams through the Android bridge in the app (an object URL
+  // revoked right after click() is what broke downloads in the WebView)
+  // and does a normal anchor download with delayed revoke in browsers.
+  await saveBlob(blob, filename);
 }
 
 export async function getBackendHealth(): Promise<HealthResponse> {

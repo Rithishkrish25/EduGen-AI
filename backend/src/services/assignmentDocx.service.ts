@@ -1,146 +1,295 @@
-import { Document, Paragraph, TextRun, Packer, AlignmentType } from 'docx';
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Footer,
+  Packer,
+  PageNumber,
+  Paragraph,
+  Table,
+  TableCell,
+  TableLayoutType,
+  TableRow,
+  TextRun,
+  VerticalAlign,
+  WidthType,
+  convertInchesToTwip,
+} from 'docx';
 import { Response } from 'express';
 import { sanitizeFilename } from './pdf.service';
 import type { AssignmentRow, StudentPaperDetail } from './assignmentGeneration.service';
+import {
+  INSTITUTION_NAME,
+  INSTITUTION_TYPE,
+  assignmentDetailRows,
+  departmentHeading,
+  instructionsText,
+  questionMeta,
+  questionTextOrPlaceholder,
+  sortedQuestions,
+  unitTitleFor,
+  type AssignmentSubjectInfo,
+  type AssignmentUnitMap,
+} from './assignmentFormat';
 
-interface SubjectInfo {
-  id: string;
-  subject_name: string;
-  subject_code: string;
-  department_name?: string;
-  semester?: number;
+type SubjectInfo = AssignmentSubjectInfo;
+type UnitMap = AssignmentUnitMap;
+
+/* Times New Roman throughout, matching the question paper / PDF sheet. */
+const FONT = 'Times New Roman';
+
+function run(
+  text: string,
+  opts: { bold?: boolean; italic?: boolean; size?: number; color?: string } = {},
+): TextRun {
+  return new TextRun({
+    text,
+    font: FONT,
+    bold: opts.bold ?? false,
+    italics: opts.italic ?? false,
+    size: opts.size ?? 22, // half-points: 22 = 11 pt
+    color: opts.color,
+  });
 }
 
-type UnitMap = Map<string, { unit_number: number; unit_title: string }>;
-
-const PURPOSE_LABELS: Record<string, string> = {
-  iat_1: 'IAT 1',
-  iat_2: 'IAT 2',
-  general: 'General',
-  syllabus: 'Syllabus',
+const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
+const ALL_BORDERS = {
+  top: THIN_BORDER,
+  bottom: THIN_BORDER,
+  left: THIN_BORDER,
+  right: THIN_BORDER,
+};
+const NO_BORDERS = {
+  top: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+  bottom: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+  left: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+  right: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+  insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'auto' },
+  insideVertical: { style: BorderStyle.NONE, size: 0, color: 'auto' },
 };
 
+function headerLine(text: string, size: number, after = 20): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: 0, after },
+    children: [run(text, { bold: true, size })],
+  });
+}
+
+function ruleParagraph(after = 100): Paragraph {
+  return new Paragraph({
+    spacing: { before: 0, after },
+    border: {
+      bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000', space: 1 },
+    },
+    children: [],
+  });
+}
+
+/* A4 width minus 0.7in margins, in twips (DXA). Fixed DXA column
+   widths — percentage widths alone render as equal columns in some
+   Word/LibreOffice versions. */
+const CONTENT_W = 9890;
+const DETAIL_LABEL_W = Math.round(CONTENT_W * 0.38);
+const DETAIL_VALUE_W = CONTENT_W - DETAIL_LABEL_W;
+const QUESTION_BODY_W = Math.round(CONTENT_W * 0.78);
+const QUESTION_META_W = CONTENT_W - QUESTION_BODY_W;
+
+function detailCell(text: string, bold: boolean, widthDxa: number): TableCell {
+  return new TableCell({
+    borders: ALL_BORDERS,
+    width: { size: widthDxa, type: WidthType.DXA },
+    margins: { top: 50, bottom: 50, left: 110, right: 110 },
+    children: [
+      new Paragraph({
+        spacing: { before: 0, after: 0, line: 276 },
+        children: [run(text, { bold, size: 21 })],
+      }),
+    ],
+  });
+}
+
+/**
+ * Individual student assignment sheet (DOCX mirror of the PDF):
+ * institutional header, ASSIGNMENT SHEET title, bordered details
+ * table, instructions, then numbered justified questions with the
+ * marks/CO meta on one right-aligned line. ZIP reuses this generator.
+ */
 export async function generatePaperDocxBuffer(
   paper: StudentPaperDetail,
   assignment: AssignmentRow,
   subject: SubjectInfo,
-  unitMap: UnitMap
+  unitMap: UnitMap,
 ): Promise<Buffer> {
-  const purposeLabel = PURPOSE_LABELS[assignment.purpose] ?? assignment.purpose;
-  const studentLine = paper.registerNumber
-    ? `${paper.studentName}   |   Reg. No: ${paper.registerNumber}`
-    : paper.studentName;
+  const children: (Paragraph | Table)[] = [];
 
-  const children: Paragraph[] = [];
+  /* ── Institutional header ─────────────────────────────────────── */
+  children.push(headerLine(INSTITUTION_NAME, 32));
+  children.push(headerLine(INSTITUTION_TYPE, 21));
+  const dept = departmentHeading(subject.department_name);
+  if (dept) children.push(headerLine(dept, 23, 60));
+  children.push(ruleParagraph(80));
+  children.push(headerLine('ASSIGNMENT SHEET', 24, 60));
+  children.push(ruleParagraph(160));
 
-  // Header block — institution name, assignment name, subject
+  /* ── Details table ────────────────────────────────────────────── */
+  children.push(
+    new Table({
+      width: { size: CONTENT_W, type: WidthType.DXA },
+      columnWidths: [DETAIL_LABEL_W, DETAIL_VALUE_W],
+      layout: TableLayoutType.FIXED,
+      rows: assignmentDetailRows(assignment, subject, { paper }).map(
+        ([label, value]) =>
+          new TableRow({
+            cantSplit: false,
+            children: [
+              detailCell(label, true, DETAIL_LABEL_W),
+              detailCell(value, false, DETAIL_VALUE_W),
+            ],
+          }),
+      ),
+    }),
+  );
+  children.push(new Paragraph({ spacing: { before: 140, after: 0 }, children: [] }));
+
+  /* ── Instructions ─────────────────────────────────────────────── */
   children.push(
     new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [new TextRun({ text: 'EduGen AI', bold: true, size: 28 })],
-    })
+      spacing: { before: 0, after: 40 },
+      children: [run('Instructions:', { bold: true, size: 21 })],
+    }),
   );
   children.push(
     new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [new TextRun({ text: assignment.assignmentName, bold: true, size: 24 })],
-    })
-  );
-  children.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [new TextRun({ text: `${subject.subject_code} – ${subject.subject_name}`, size: 22 })],
-    })
+      alignment: AlignmentType.JUSTIFIED,
+      spacing: { before: 0, after: 200, line: 288 },
+      children: [run(instructionsText(assignment), { size: 21 })],
+    }),
   );
 
-  // Purpose paragraph
-  children.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      children: [new TextRun({ text: purposeLabel, size: 22 })],
-      spacing: { after: 100 },
-    })
-  );
+  /* ── Questions: borderless 2-column rows so the meta stays on one
+        right-aligned line beside the justified question text ────── */
+  for (const question of sortedQuestions(paper)) {
+    const meta = questionMeta(question, unitMap);
+    const unitTitle = unitTitleFor(question, unitMap);
 
-  // Student name + register number
-  children.push(
-    new Paragraph({
-      children: [new TextRun({ text: studentLine, size: 22 })],
-    })
-  );
-
-  // Due date (if set)
-  if (assignment.dueDate) {
-    children.push(
+    const bodyParas: Paragraph[] = [
       new Paragraph({
-        children: [new TextRun({ text: `Due Date: ${assignment.dueDate}`, size: 22 })],
-      })
-    );
-  }
-
-  // Instructions (if set)
-  if (assignment.instructions) {
-    children.push(
-      new Paragraph({
-        children: [new TextRun({ text: `Instructions: ${assignment.instructions}`, size: 22 })],
-        spacing: { after: 100 },
-      })
-    );
-  }
-
-  // Divider paragraph
-  children.push(
-    new Paragraph({
-      children: [new TextRun({ text: '─'.repeat(60), size: 20 })],
-      spacing: { after: 100 },
-    })
-  );
-
-  // Questions
-  const sortedQuestions = [...paper.questions].sort((a, b) => a.questionIndex - b.questionIndex);
-
-  for (const question of sortedQuestions) {
-    const unitInfo = unitMap.get(question.unitId);
-    const unitLabel = unitInfo
-      ? `Unit ${unitInfo.unit_number} – ${unitInfo.unit_title}`
-      : (question.unitTitle ?? `Unit ${question.unitId}`);
-
-    // Question label line: "Q1 [Unit 1 – Introduction]:" bold
-    children.push(
-      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 0, after: 0, line: 288 },
+        indent: { left: 420, hanging: 420 },
         children: [
-          new TextRun({ text: `Q${question.questionIndex} [${unitLabel}]:`, bold: true, size: 22 }),
+          run(`${question.questionIndex}.  ${questionTextOrPlaceholder(question)}`),
         ],
-        spacing: { before: 120 },
-      })
-    );
-
-    // Question text (or "——" for failed)
-    const questionText =
-      question.generationStatus === 'failed' || !question.questionText
-        ? '——'
-        : question.questionText;
-
-    children.push(
-      new Paragraph({
-        children: [new TextRun({ text: questionText, size: 22 })],
-        indent: { left: 360 },
-      })
-    );
-
-    // Marks note (if set)
-    if (question.marks) {
-      children.push(
+      }),
+    ];
+    if (unitTitle) {
+      bodyParas.push(
         new Paragraph({
-          alignment: AlignmentType.RIGHT,
-          children: [new TextRun({ text: `(${question.marks} Marks)`, size: 20 })],
-        })
+          spacing: { before: 30, after: 0 },
+          indent: { left: 420 },
+          children: [run(unitTitle, { italic: true, size: 18, color: '444444' })],
+        }),
       );
     }
+
+    children.push(
+      new Table({
+        width: { size: CONTENT_W, type: WidthType.DXA },
+        columnWidths: [QUESTION_BODY_W, QUESTION_META_W],
+        layout: TableLayoutType.FIXED,
+        borders: NO_BORDERS,
+        rows: [
+          new TableRow({
+            cantSplit: false,
+            children: [
+              new TableCell({
+                borders: NO_BORDERS,
+                width: { size: QUESTION_BODY_W, type: WidthType.DXA },
+                margins: { top: 0, bottom: 0, left: 0, right: 140 },
+                verticalAlign: VerticalAlign.TOP,
+                children: bodyParas,
+              }),
+              new TableCell({
+                borders: NO_BORDERS,
+                width: { size: QUESTION_META_W, type: WidthType.DXA },
+                margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                verticalAlign: VerticalAlign.TOP,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.RIGHT,
+                    spacing: { before: 0, after: 0 },
+                    children: meta ? [run(meta, { size: 20 })] : [],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    children.push(new Paragraph({ spacing: { before: 0, after: 120 }, children: [] }));
   }
 
+  /* ── End mark, as on the question paper ───────────────────────── */
+  children.push(
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 60, after: 0 },
+      children: [run('*****', { bold: true, size: 21 })],
+    }),
+  );
+
   const doc = new Document({
-    sections: [{ children }],
+    styles: {
+      default: {
+        document: { run: { font: FONT, size: 22 } },
+      },
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: {
+              width: convertInchesToTwip(8.27), // A4
+              height: convertInchesToTwip(11.69),
+            },
+            margin: {
+              top: convertInchesToTwip(0.7),
+              bottom: convertInchesToTwip(0.7),
+              left: convertInchesToTwip(0.7),
+              right: convertInchesToTwip(0.7),
+            },
+          },
+        },
+        footers: {
+          default: new Footer({
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [
+                  run('Page ', { size: 16, color: '666666' }),
+                  new TextRun({
+                    font: FONT,
+                    size: 16,
+                    color: '666666',
+                    children: [PageNumber.CURRENT],
+                  }),
+                  run(' of ', { size: 16, color: '666666' }),
+                  new TextRun({
+                    font: FONT,
+                    size: 16,
+                    color: '666666',
+                    children: [PageNumber.TOTAL_PAGES],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        },
+        children,
+      },
+    ],
   });
 
   return Packer.toBuffer(doc);
@@ -151,7 +300,7 @@ export async function streamPaperDocx(
   paper: StudentPaperDetail,
   assignment: AssignmentRow,
   subject: SubjectInfo,
-  unitMap: UnitMap
+  unitMap: UnitMap,
 ): Promise<void> {
   const buffer = await generatePaperDocxBuffer(paper, assignment, subject, unitMap);
   const safeName = sanitizeFilename(`${assignment.assignmentName}_${paper.studentName}`);

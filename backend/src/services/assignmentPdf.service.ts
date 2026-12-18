@@ -1,109 +1,236 @@
+import { Response } from 'express';
 import {
-  createPdfDocument,
-  drawReportHeader,
   checkPageBreak,
+  createPdfDocument,
   finalizePdf,
   sanitizeFilename,
   sendPdfBuffer,
-  useLatinFont,
 } from './pdf.service';
-import { Response } from 'express';
 import type { AssignmentRow, StudentPaperDetail } from './assignmentGeneration.service';
+import {
+  INSTITUTION_NAME,
+  INSTITUTION_TYPE,
+  assignmentDetailRows,
+  departmentHeading,
+  instructionsText,
+  questionMeta,
+  questionTextOrPlaceholder,
+  sortedQuestions,
+  unitTitleFor,
+  type AssignmentSubjectInfo,
+  type AssignmentUnitMap,
+} from './assignmentFormat';
 
-interface SubjectInfo {
-  id: string;
-  subject_name: string;
-  subject_code: string;
-  department_name?: string;
-  semester?: number;
+type SubjectInfo = AssignmentSubjectInfo;
+type UnitMap = AssignmentUnitMap;
+type PdfDoc = ReturnType<typeof createPdfDocument>;
+
+/* Times, matching the institutional question paper. */
+function useCollegeFont(doc: PdfDoc, bold = false, italic = false): void {
+  if (bold && italic) doc.font('Times-BoldItalic');
+  else if (bold) doc.font('Times-Bold');
+  else if (italic) doc.font('Times-Italic');
+  else doc.font('Times-Roman');
 }
 
-type UnitMap = Map<string, { unit_number: number; unit_title: string }>;
+function contentWidth(doc: PdfDoc): number {
+  return doc.page.width - doc.page.margins.left - doc.page.margins.right;
+}
 
-// Purpose label mapping
-const PURPOSE_LABELS: Record<string, string> = {
-  iat_1: 'IAT 1',
-  iat_2: 'IAT 2',
-  general: 'General',
-  syllabus: 'Syllabus',
-};
+function hRule(doc: PdfDoc): void {
+  doc
+    .save()
+    .lineWidth(0.6)
+    .moveTo(doc.page.margins.left, doc.y)
+    .lineTo(doc.page.width - doc.page.margins.right, doc.y)
+    .stroke()
+    .restore();
+}
 
+/**
+ * Individual student assignment sheet, in the same institutional format
+ * as the question paper: institution header, ASSIGNMENT SHEET title,
+ * bordered details table, instructions, then numbered justified
+ * questions with the marks/CO meta on one right-aligned line.
+ * The ZIP export reuses this generator, so it inherits the format.
+ */
 export async function generatePaperPdfBuffer(
   paper: StudentPaperDetail,
   assignment: AssignmentRow,
   subject: SubjectInfo,
-  unitMap: UnitMap
+  unitMap: UnitMap,
 ): Promise<Buffer> {
   const doc = createPdfDocument();
+  const left = doc.page.margins.left;
+  const width = contentWidth(doc);
 
-  // (a) Header block
-  drawReportHeader(doc, [
-    assignment.assignmentName,
-    `${subject.subject_code} – ${subject.subject_name}`,
-  ]);
-
-  // (b) Purpose label line
-  const purposeLabel = PURPOSE_LABELS[assignment.purpose] ?? assignment.purpose;
-  useLatinFont(doc, false);
-  doc.fontSize(10).text(purposeLabel, { align: 'center' });
-  doc.moveDown(0.3);
-
-  // (c) Student name and register number line
-  const studentLine = paper.registerNumber
-    ? `${paper.studentName}   |   Reg. No: ${paper.registerNumber}`
-    : paper.studentName;
-  doc.fontSize(10).text(studentLine, { align: 'left' });
-  doc.moveDown(0.3);
-
-  // (d) Due date line (only if set)
-  if (assignment.dueDate) {
-    doc.fontSize(10).text(`Due Date: ${assignment.dueDate}`, { align: 'left' });
-    doc.moveDown(0.3);
+  /* ── Institutional header ─────────────────────────────────────── */
+  useCollegeFont(doc, true);
+  doc.fontSize(16).text(INSTITUTION_NAME, left, doc.y, {
+    width,
+    align: 'center',
+  });
+  doc.fontSize(10.5).text(INSTITUTION_TYPE, left, doc.y + 1, {
+    width,
+    align: 'center',
+  });
+  const dept = departmentHeading(subject.department_name);
+  if (dept) {
+    doc.fontSize(11.5).text(dept, left, doc.y + 1, {
+      width,
+      align: 'center',
+    });
   }
+  doc.moveDown(0.45);
+  hRule(doc);
+  doc.moveDown(0.35);
+  doc.fontSize(12).text('ASSIGNMENT SHEET', left, doc.y, {
+    width,
+    align: 'center',
+  });
+  doc.moveDown(0.35);
+  hRule(doc);
+  doc.moveDown(0.55);
 
-  // (e) Instructions block (only if set)
-  if (assignment.instructions) {
-    doc.fontSize(10).text(`Instructions: ${assignment.instructions}`, { align: 'left' });
-    doc.moveDown(0.3);
+  /* ── Details table ────────────────────────────────────────────── */
+  const labelColW = Math.floor(width * 0.38);
+  const valueColW = width - labelColW;
+  const padH = 6;
+  const padV = 4.5;
+  const detailFontSize = 10.5;
+
+  for (const [label, value] of assignmentDetailRows(assignment, subject, {
+    paper,
+  })) {
+    useCollegeFont(doc, true);
+    doc.fontSize(detailFontSize);
+    const labelH = doc.heightOfString(label, {
+      width: labelColW - padH * 2,
+      lineGap: 0.7,
+    });
+    useCollegeFont(doc, false);
+    const valueH = doc.heightOfString(value, {
+      width: valueColW - padH * 2,
+      lineGap: 0.7,
+    });
+    const rowH = Math.max(labelH, valueH) + padV * 2;
+
+    checkPageBreak(doc, rowH);
+    const y = doc.y;
+    doc.save().lineWidth(0.5);
+    doc.rect(left, y, labelColW, rowH).stroke();
+    doc.rect(left + labelColW, y, valueColW, rowH).stroke();
+    doc.restore();
+
+    useCollegeFont(doc, true);
+    doc.fontSize(detailFontSize).text(label, left + padH, y + padV, {
+      width: labelColW - padH * 2,
+      lineGap: 0.7,
+    });
+    useCollegeFont(doc, false);
+    doc
+      .fontSize(detailFontSize)
+      .text(value, left + labelColW + padH, y + padV, {
+        width: valueColW - padH * 2,
+        lineGap: 0.7,
+      });
+    doc.y = y + rowH;
   }
+  doc.moveDown(0.7);
 
-  // Divider line
-  doc
-    .moveTo(doc.page.margins.left, doc.y)
-    .lineTo(doc.page.width - doc.page.margins.right, doc.y)
-    .stroke();
-  doc.moveDown(0.5);
+  /* ── Instructions ─────────────────────────────────────────────── */
+  useCollegeFont(doc, true);
+  doc.fontSize(10.5).text('Instructions:', left, doc.y, { width });
+  useCollegeFont(doc, false);
+  doc.fontSize(10.5).text(instructionsText(assignment), left, doc.y, {
+    width,
+    align: 'justify',
+    lineGap: 0.7,
+  });
+  doc.moveDown(0.8);
 
-  // (f) & (g) Questions
-  const sortedQuestions = [...paper.questions].sort((a, b) => a.questionIndex - b.questionIndex);
+  /* ── Questions ────────────────────────────────────────────────── */
+  // Wide enough for "(16 Marks) [CO1]" on ONE line, as on the QP.
+  const metaWidth = 110;
+  const gap = 8;
+  const numberWidth = 24;
+  const bodyWidth = width - metaWidth - gap;
+  const textWidth = bodyWidth - numberWidth;
+  const questionFontSize = 11;
+  const lineGap = 1;
 
-  for (const question of sortedQuestions) {
-    checkPageBreak(doc, 60);
+  for (const question of sortedQuestions(paper)) {
+    const body = questionTextOrPlaceholder(question);
+    const meta = questionMeta(question, unitMap);
+    const unitTitle = unitTitleFor(question, unitMap);
 
-    // Resolve unit label from unitMap or fallback to unitTitle from question
-    const unitInfo = unitMap.get(question.unitId);
-    const unitLabel = unitInfo
-      ? `Unit ${unitInfo.unit_number} – ${unitInfo.unit_title}`
-      : (question.unitTitle ?? `Unit ${question.unitId}`);
+    useCollegeFont(doc, false);
+    doc.fontSize(questionFontSize);
+    const bodyH = doc.heightOfString(body, {
+      width: textWidth,
+      align: 'justify',
+      lineGap,
+    });
+    useCollegeFont(doc, false, true);
+    doc.fontSize(9);
+    const unitH = unitTitle
+      ? doc.heightOfString(unitTitle, { width: textWidth }) + 1.5
+      : 0;
+    const blockH = bodyH + unitH;
 
-    useLatinFont(doc, true);
-    doc.fontSize(10).text(`Q${question.questionIndex} [${unitLabel}]:`, { continued: false });
+    // Keep a question together when it fits on one page; a question
+    // taller than a full page is allowed to flow across pages.
+    const usableH =
+      doc.page.height - doc.page.margins.top - doc.page.margins.bottom;
+    if (blockH <= usableH) checkPageBreak(doc, blockH + 6);
 
-    useLatinFont(doc, false);
-    if (question.generationStatus === 'failed' || !question.questionText) {
-      doc.fontSize(10).text('——', { indent: 20 });
-    } else {
-      doc.fontSize(10).text(question.questionText, { indent: 20 });
+    const y = doc.y;
+
+    // Meta first: if a very long question flows to the next page, the
+    // meta stays beside its first line on this page.
+    if (meta) {
+      useCollegeFont(doc, false);
+      doc.fontSize(10).text(meta, left + bodyWidth + gap, y, {
+        width: metaWidth,
+        align: 'right',
+        lineBreak: false,
+      });
     }
 
-    // Marks label (right-aligned)
-    if (question.marks) {
-      useLatinFont(doc, false);
-      doc.fontSize(9).text(`(${question.marks} Marks)`, { align: 'right' });
+    useCollegeFont(doc, false);
+    doc
+      .fontSize(questionFontSize)
+      .text(`${question.questionIndex}.`, left, y, {
+        width: numberWidth,
+        lineBreak: false,
+      });
+    doc.text(body, left + numberWidth, y, {
+      width: textWidth,
+      align: 'justify',
+      lineGap,
+    });
+
+    if (unitTitle) {
+      useCollegeFont(doc, false, true);
+      doc
+        .fontSize(9)
+        .fillColor('#444444')
+        .text(unitTitle, left + numberWidth, doc.y + 1.5, {
+          width: textWidth,
+        })
+        .fillColor('#000000');
     }
 
-    doc.moveDown(0.5);
+    doc.moveDown(0.55);
   }
+
+  /* ── End mark, as on the question paper ───────────────────────── */
+  checkPageBreak(doc, 24);
+  useCollegeFont(doc, true);
+  doc.fontSize(10.5).text('*****', left, doc.y, {
+    width,
+    align: 'center',
+  });
 
   return finalizePdf(doc);
 }
@@ -113,7 +240,7 @@ export async function streamPaperPdf(
   paper: StudentPaperDetail,
   assignment: AssignmentRow,
   subject: SubjectInfo,
-  unitMap: UnitMap
+  unitMap: UnitMap,
 ): Promise<void> {
   const buffer = await generatePaperPdfBuffer(paper, assignment, subject, unitMap);
   const filename = sanitizeFilename(`${assignment.assignmentName}_${paper.studentName}`);

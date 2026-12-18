@@ -1,5 +1,6 @@
 import { API_BASE_URL, ApiError, downloadFile } from "./api";
 import { FRIENDLY_SERVER_MESSAGE, demoResponse, getDemoUser } from "./demo";
+import { saveBlob } from "./saveBlob";
 
 /**
  * Canvas-style Class Assignments API client.
@@ -628,15 +629,9 @@ export async function postStaffAssignmentComment(
 
 // ─── Bulk download (all submissions as one zip) ───────────────────────────────
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+async function triggerBlobDownload(blob: Blob, filename: string): Promise<void> {
+  // Chunked Android bridge in the app; anchor + delayed revoke in browsers.
+  await saveBlob(blob, filename);
 }
 
 /**
@@ -675,7 +670,7 @@ export async function downloadAllSubmissions(
     const downloadName = filename
       ? filename.replace(/\.zip$/i, "") + (filename.endsWith(".txt") ? "" : "-demo.txt")
       : fallbackName.replace(/\.zip$/i, "") + "-demo.txt";
-    triggerBlobDownload(
+    await triggerBlobDownload(
       new Blob([manifest], { type: "text/plain;charset=utf-8" }),
       downloadName
     );
@@ -716,7 +711,7 @@ export async function downloadAllSubmissions(
     }
   }
 
-  triggerBlobDownload(await response.blob(), filename);
+  await triggerBlobDownload(await response.blob(), filename);
 }
 
 // ─── Shared presentation helpers ──────────────────────────────────────────────
