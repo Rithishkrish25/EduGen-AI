@@ -151,6 +151,45 @@ function formatDuration(
   return `${minutes} Minutes`;
 }
 
+/**
+ * Exam line for the institutional header. Regulation papers keep the
+ * canonical "INTERNAL ASSESSMENT TEST - I/II". Other papers (generic /
+ * custom pattern, e.g. AI-generated without regulation choice groups)
+ * still get the Ramco header; the exam line comes from the stored
+ * internal test number or the exam title, never invented regulation.
+ */
+export function deriveExamLine(input: {
+  regulationInfo: SupportedRegulationInfo | null;
+  internalTestNumber?: string | null;
+  examTitle?: string | null;
+  examType?: string | null;
+  subjectCode?: string | null;
+}): string {
+  if (input.regulationInfo) {
+    return `INTERNAL ASSESSMENT TEST - ${input.regulationInfo.internalTestNumber}`;
+  }
+  const title = (input.examTitle ?? "").trim();
+  const iat = /internal\s+assessment\s+test\s*[-–]?\s*(I{1,2}|1|2)\b/i.exec(title);
+  if (iat) {
+    const n = iat[1].toUpperCase();
+    return `INTERNAL ASSESSMENT TEST - ${n === "1" ? "I" : n === "2" ? "II" : n}`;
+  }
+  if (input.internalTestNumber === "I" || input.internalTestNumber === "II") {
+    return `INTERNAL ASSESSMENT TEST - ${input.internalTestNumber}`;
+  }
+  if (title) {
+    // Auto titles look like "<Exam> - AD3501 Deep Learning"; the subject
+    // already has its own header line, so keep only the exam part.
+    const code = input.subjectCode?.trim();
+    if (code) {
+      const idx = title.toUpperCase().indexOf(`- ${code.toUpperCase()}`);
+      if (idx > 0) return title.slice(0, idx).trim().toUpperCase();
+    }
+    return title.toUpperCase();
+  }
+  return (input.examType ?? "QUESTION PAPER").trim().toUpperCase();
+}
+
 function formatDepartmentName(
   value: string | null | undefined
 ): string {
@@ -1570,8 +1609,8 @@ function buildCollegeHeaderBlocks(
     examDate: string | null;
     maximumMarks: number;
     durationMinutes: number;
-    regulation: SupportedRegulation;
-    internalTestNumber: "I" | "II";
+    regulation: SupportedRegulation | null;
+    examLine: string;
   }
 ): Array<Paragraph | Table> {
   const blocks:
@@ -1628,7 +1667,7 @@ function buildCollegeHeaderBlocks(
 
   blocks.push(
     centerParagraph(
-      `INTERNAL ASSESSMENT TEST - ${input.internalTestNumber}`,
+      input.examLine,
       {
         bold: true,
         size: 24,
@@ -1648,16 +1687,20 @@ function buildCollegeHeaderBlocks(
     )
   );
 
-  blocks.push(
-    centerParagraph(
-      `Regulation ${input.regulation}`,
-      {
-        bold: true,
-        size: 21,
-        after: 80,
-      }
-    )
-  );
+  if (input.regulation) {
+    blocks.push(
+      centerParagraph(
+        `Regulation ${input.regulation}`,
+        {
+          bold: true,
+          size: 21,
+          after: 80,
+        }
+      )
+    );
+  } else {
+    blocks.push(emptyParagraph(80));
+  }
 
   const leftMeta =
     new TableCell({
@@ -1892,10 +1935,9 @@ export async function generateQuestionPaperDocx(
       Paragraph | Table
     > = [];
 
-  if (
-    isInstitutionalRegulation &&
-    regulationInfo
-  ) {
+  {
+    // Every question paper carries the institutional (Ramco) header,
+    // with or without a detected regulation pattern.
     const savedFacultyName =
       (
         paper as typeof paper & {
@@ -1969,14 +2011,25 @@ export async function generateQuestionPaperDocx(
             paper.duration_minutes,
 
           regulation:
-            regulationInfo.regulation,
+            regulationInfo?.regulation ?? null,
 
-          internalTestNumber:
-            regulationInfo.internalTestNumber,
+          examLine: deriveExamLine({
+            regulationInfo,
+            internalTestNumber:
+              savedInternalTestNumber,
+            examTitle: paper.exam_title,
+            examType: paper.exam_type,
+            subjectCode: subject?.subject_code,
+          }),
         }
       )
     );
+  }
 
+  if (
+    isInstitutionalRegulation &&
+    regulationInfo
+  ) {
     const sortedSections =
       [...sections].sort(
         (a, b) =>
@@ -2447,184 +2500,9 @@ export async function generateQuestionPaperDocx(
     );
   } else {
     /*
-     * Generic / custom papers retain the existing simpler Word
-     * export while using the same institutional font.
+     * Generic / custom papers: same institutional header above,
+     * then instructions and sections.
      */
-    children.push(
-      centerParagraph(
-        paper.department_name,
-        {
-          bold: true,
-          size: 24,
-          after: 40,
-        }
-      )
-    );
-
-    children.push(
-      centerParagraph(
-        subject
-          ? `${subject.subject_code} - ${subject.subject_name}`
-          : paper.exam_title,
-        {
-          bold: true,
-          size: 23,
-          after: 40,
-        }
-      )
-    );
-
-    children.push(
-      centerParagraph(
-        `${paper.exam_title} (${paper.exam_type}) - ${paper.set_name}`,
-        {
-          bold: true,
-          size: 22,
-          after: 80,
-        }
-      )
-    );
-
-    if (
-      paper.year_label ||
-      subject?.academic_year_name
-    ) {
-      children.push(
-        new Paragraph({
-          spacing: {
-            after: 35,
-          },
-          children: [
-            run(
-              "Academic Year: ",
-              {
-                bold: true,
-                size: 20,
-              }
-            ),
-            run(
-              paper.year_label ||
-                subject?.academic_year_name ||
-                "-",
-              {
-                size: 20,
-              }
-            ),
-          ],
-        })
-      );
-    }
-
-    if (
-      paper.semester_label ||
-      subject?.semester_name
-    ) {
-      children.push(
-        new Paragraph({
-          spacing: {
-            after: 35,
-          },
-          children: [
-            run(
-              "Semester: ",
-              {
-                bold: true,
-                size: 20,
-              }
-            ),
-            run(
-              paper.semester_label ||
-                subject?.semester_name ||
-                "-",
-              {
-                size: 20,
-              }
-            ),
-          ],
-        })
-      );
-    }
-
-    const examDate =
-      formatExamDate(
-        paper.exam_date
-      );
-
-    if (examDate) {
-      children.push(
-        new Paragraph({
-          spacing: {
-            after: 35,
-          },
-          children: [
-            run(
-              "Date: ",
-              {
-                bold: true,
-                size: 20,
-              }
-            ),
-            run(
-              examDate,
-              {
-                size: 20,
-              }
-            ),
-          ],
-        })
-      );
-    }
-
-    children.push(
-      new Paragraph({
-        spacing: {
-          after: 35,
-        },
-        children: [
-          run(
-            "Duration: ",
-            {
-              bold: true,
-              size: 20,
-            }
-          ),
-          run(
-            formatDuration(
-              paper.duration_minutes
-            ),
-            {
-              size: 20,
-            }
-          ),
-        ],
-      })
-    );
-
-    children.push(
-      new Paragraph({
-        spacing: {
-          after: 70,
-        },
-        children: [
-          run(
-            "Maximum Marks: ",
-            {
-              bold: true,
-              size: 20,
-            }
-          ),
-          run(
-            String(
-              paper.maximum_marks
-            ),
-            {
-              size: 20,
-            }
-          ),
-        ],
-      })
-    );
-
     if (
       paper.instructions
     ) {
@@ -2753,24 +2631,15 @@ export async function generateQuestionPaperDocx(
           .join(", ");
 
         children.push(
-          new Paragraph({
-            spacing: {
-              after: 65,
-              line: 250,
-            },
-            children: [
-              run(
-                `${question.question_number}. ${question.question_text}${
-                  tags
-                    ? ` [${tags}]`
-                    : ""
-                }${question.marks === 2 ? "" : ` (${question.marks} Marks)`}`,
-                {
-                  size: 20,
-                }
-              ),
-            ],
-          })
+          questionRow(
+            `${question.question_number}. `,
+            question.question_text,
+            question.marks === 2
+              ? tags
+                ? `[${tags}]`
+                : ""
+              : `(${question.marks} Marks)${tags ? ` [${tags}]` : ""}`
+          )
         );
 
         previousGroup =

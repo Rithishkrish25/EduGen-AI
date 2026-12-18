@@ -152,6 +152,36 @@ function detectSupportedRegulation(
   return null;
 }
 
+function deriveExamLine(input: {
+  regulationInfo: SupportedRegulationInfo | null;
+  internalTestNumber?: string | null;
+  examTitle?: string | null;
+  examType?: string | null;
+  subjectCode?: string | null;
+}): string {
+  if (input.regulationInfo) {
+    return `INTERNAL ASSESSMENT TEST - ${input.regulationInfo.internalTestNumber}`;
+  }
+  const title = (input.examTitle ?? "").trim();
+  const iat = /internal\s+assessment\s+test\s*[-–]?\s*(I{1,2}|1|2)\b/i.exec(title);
+  if (iat) {
+    const n = iat[1].toUpperCase();
+    return `INTERNAL ASSESSMENT TEST - ${n === "1" ? "I" : n === "2" ? "II" : n}`;
+  }
+  if (input.internalTestNumber === "I" || input.internalTestNumber === "II") {
+    return `INTERNAL ASSESSMENT TEST - ${input.internalTestNumber}`;
+  }
+  if (title) {
+    const code = input.subjectCode?.trim();
+    if (code) {
+      const idx = title.toUpperCase().indexOf(`- ${code.toUpperCase()}`);
+      if (idx > 0) return title.slice(0, idx).trim().toUpperCase();
+    }
+    return title.toUpperCase();
+  }
+  return (input.examType ?? "QUESTION PAPER").trim().toUpperCase();
+}
+
 function formatDepartmentName(value: string | null | undefined): string {
   if (!value) return "";
 
@@ -1232,8 +1262,7 @@ export default function QuestionPaperPrintPage() {
             <p className="text-sm text-gray-600">
               Question paper not found.
             </p>
-          ) : isInstitutionalRegulation &&
-            regulationInfo ? (
+          ) : (
             <>
               <header className="college-header">
                 <RegistrationNumberBoxes />
@@ -1257,8 +1286,14 @@ export default function QuestionPaperPrintPage() {
                 )}
 
                 <p className="exam-line">
-                  INTERNAL ASSESSMENT TEST -{" "}
-                  {regulationInfo.internalTestNumber}
+                  {deriveExamLine({
+                    regulationInfo,
+                    internalTestNumber:
+                      paper.internal_test_number,
+                    examTitle: paper.exam_title,
+                    examType: paper.exam_type,
+                    subjectCode: subject?.subject_code,
+                  })}
                 </p>
 
                 <p className="subject-line">
@@ -1267,9 +1302,11 @@ export default function QuestionPaperPrintPage() {
                     : paper.exam_title.toUpperCase()}
                 </p>
 
-                <p className="regulation-line">
-                  Regulation {regulationInfo.regulation}
-                </p>
+                {regulationInfo && (
+                  <p className="regulation-line">
+                    Regulation {regulationInfo.regulation}
+                  </p>
+                )}
 
                 <div className="paper-meta">
                   <div className="meta-left">
@@ -1309,13 +1346,29 @@ export default function QuestionPaperPrintPage() {
                 </div>
               </header>
 
-              <div className="questions-area">
-                {sortedSections.map((section) =>
-                  renderRegulationSection(section)
-                )}
-              </div>
+              {isInstitutionalRegulation ? (
+                <div className="questions-area">
+                  {sortedSections.map((section) =>
+                    renderRegulationSection(section)
+                  )}
+                </div>
+              ) : (
+                <>
+                  {paper.instructions && (
+                    <div className="mb-6 text-sm">
+                      <p className="font-semibold">
+                        Instructions:
+                      </p>
+                      <p className="whitespace-pre-wrap">
+                        {paper.instructions}
+                      </p>
+                    </div>
+                  )}
+                  {renderGenericSections()}
+                </>
+              )}
 
-              {coBloomAnalysis.length > 0 && (
+              {isInstitutionalRegulation && coBloomAnalysis.length > 0 && (
                 <section className="co-analysis">
                   <h2 className="co-analysis-title">
                     Course Outcomes
@@ -1413,54 +1466,6 @@ export default function QuestionPaperPrintPage() {
                   Effective Date: 18.02.2022
                 </span>
               </div>
-            </>
-          ) : (
-            <>
-              <header className="mb-6 border-b-2 border-black pb-4 text-center">
-                <p className="text-sm">
-                  {paper.department_name}
-                </p>
-
-                <p className="text-sm font-medium">
-                  {paper.exam_title} ({paper.exam_type}) -{" "}
-                  {paper.set_name}
-                </p>
-
-                <p className="mt-1 text-xs">
-                  {paper.year_label
-                    ? `Academic Year: ${paper.year_label}`
-                    : ""}
-
-                  {paper.semester_label
-                    ? `   Semester: ${paper.semester_label}`
-                    : ""}
-                </p>
-
-                <p className="mt-1 text-xs">
-                  {paper.exam_date
-                    ? `Date: ${formatExamDate(
-                        paper.exam_date
-                      )}   `
-                    : ""}
-
-                  Duration: {paper.duration_minutes} minutes{" "}
-                  Maximum Marks: {paper.maximum_marks}
-                </p>
-              </header>
-
-              {paper.instructions && (
-                <div className="mb-6 text-sm">
-                  <p className="font-semibold">
-                    Instructions:
-                  </p>
-
-                  <p className="whitespace-pre-wrap">
-                    {paper.instructions}
-                  </p>
-                </div>
-              )}
-
-              {renderGenericSections()}
             </>
           )}
         </main>

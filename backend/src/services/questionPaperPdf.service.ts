@@ -3,9 +3,7 @@ import { listCourseOutcomesBySubject } from "./academicContent.service";
 import {
   checkPageBreak,
   createPdfDocument,
-  drawReportHeader,
   finalizePdf,
-  useLatinFont,
 } from "./pdf.service";
 import { getQuestionPaperFullDetail } from "./questionPaper.service";
 import { getSubjectWithRelationsById } from "./subject.service";
@@ -230,6 +228,45 @@ function detectSupportedRegulation(
   }
 
   return null;
+}
+
+/**
+ * Exam line for the institutional header. Regulation papers keep the
+ * canonical "INTERNAL ASSESSMENT TEST - I/II". Other papers (generic /
+ * custom pattern, e.g. AI-generated without regulation choice groups)
+ * still get the Ramco header; the exam line comes from the stored
+ * internal test number or the exam title, never invented regulation.
+ */
+export function deriveExamLine(input: {
+  regulationInfo: SupportedRegulationInfo | null;
+  internalTestNumber?: string | null;
+  examTitle?: string | null;
+  examType?: string | null;
+  subjectCode?: string | null;
+}): string {
+  if (input.regulationInfo) {
+    return `INTERNAL ASSESSMENT TEST - ${input.regulationInfo.internalTestNumber}`;
+  }
+  const title = (input.examTitle ?? "").trim();
+  const iat = /internal\s+assessment\s+test\s*[-–]?\s*(I{1,2}|1|2)\b/i.exec(title);
+  if (iat) {
+    const n = iat[1].toUpperCase();
+    return `INTERNAL ASSESSMENT TEST - ${n === "1" ? "I" : n === "2" ? "II" : n}`;
+  }
+  if (input.internalTestNumber === "I" || input.internalTestNumber === "II") {
+    return `INTERNAL ASSESSMENT TEST - ${input.internalTestNumber}`;
+  }
+  if (title) {
+    // Auto titles look like "<Exam> - AD3501 Deep Learning"; the subject
+    // already has its own header line, so keep only the exam part.
+    const code = input.subjectCode?.trim();
+    if (code) {
+      const idx = title.toUpperCase().indexOf(`- ${code.toUpperCase()}`);
+      if (idx > 0) return title.slice(0, idx).trim().toUpperCase();
+    }
+    return title.toUpperCase();
+  }
+  return (input.examType ?? "QUESTION PAPER").trim().toUpperCase();
 }
 
 function formatDepartmentName(
@@ -526,8 +563,8 @@ function drawInstitutionalQuestionPaperHeader(
     examDate: string | null;
     maximumMarks: number;
     durationMinutes: number;
-    regulation: SupportedRegulation;
-    internalTestNumber: "I" | "II";
+    regulation: SupportedRegulation | null;
+    examLine: string;
   }
 ): void {
   drawRegNoBoxes(doc);
@@ -573,7 +610,7 @@ function drawInstitutionalQuestionPaperHeader(
   }
 
   doc.fontSize(12).text(
-    `INTERNAL ASSESSMENT TEST - ${input.internalTestNumber}`,
+    input.examLine,
     left,
     doc.y + 1,
     { width, align: "center" }
@@ -586,12 +623,14 @@ function drawInstitutionalQuestionPaperHeader(
     { width, align: "center" }
   );
 
-  doc.fontSize(10.5).text(
-    `Regulation ${input.regulation}`,
-    left,
-    doc.y + 1,
-    { width, align: "center" }
-  );
+  if (input.regulation) {
+    doc.fontSize(10.5).text(
+      `Regulation ${input.regulation}`,
+      left,
+      doc.y + 1,
+      { width, align: "center" }
+    );
+  }
 
   doc.moveDown(0.3);
 
@@ -1148,6 +1187,7 @@ function renderCollegeQuestion(
     }
   );
 
+  doc.x = left;
   doc.y =
     y +
     Math.max(bodyHeight, metaHeight) +
@@ -1224,11 +1264,13 @@ export async function generateQuestionPaperPdf(
    * ============================================================
    */
 
-  if (
-    isInstitutionalRegulation &&
-    regulationInfo
-  ) {
+  {
     /*
+     * Every question paper carries the institutional (Ramco) header,
+     * whether or not a supported regulation pattern was detected.
+     * Generic/custom papers previously fell back to a branded
+     * report header, which must never appear on a question paper.
+     *
      * Prefer the faculty name/designation snapshot stored with the
      * question paper. This keeps old papers stable even if the staff
      * profile is edited later. Older papers fall back to users.full_name.
@@ -1385,56 +1427,20 @@ export async function generateQuestionPaperPdf(
           paper.duration_minutes,
 
         regulation:
-          regulationInfo.regulation,
+          regulationInfo?.regulation ?? null,
 
-        internalTestNumber:
-          regulationInfo.internalTestNumber,
+        examLine: deriveExamLine({
+          regulationInfo,
+          internalTestNumber:
+            savedInternalTestNumber,
+          examTitle: paper.exam_title,
+          examType: paper.exam_type,
+          subjectCode: subject?.subject_code,
+        }),
       }
     );
-  } else {
-    /*
-     * Existing generic question paper header.
-     * Kept unchanged for old/custom papers.
-     */
-
-    const yearLine = [
-      paper.year_label || subject?.academic_year_name
-        ? `Academic Year: ${
-            paper.year_label ||
-            subject?.academic_year_name
-          }`
-        : null,
-
-      paper.semester_label || subject?.semester_name
-        ? `Semester: ${
-            paper.semester_label ||
-            subject?.semester_name
-          }`
-        : null,
-    ]
-      .filter(Boolean)
-      .join("    ");
-
-    const examDate = formatExamDate(paper.exam_date);
-
-    const metaLine = [
-      examDate ? `Date: ${examDate}` : null,
-      `Duration: ${paper.duration_minutes} minutes`,
-      `Maximum Marks: ${paper.maximum_marks}`,
-    ]
-      .filter(Boolean)
-      .join("    ");
-
-    drawReportHeader(doc, [
-      paper.department_name,
-      subject
-        ? `${subject.subject_code} - ${subject.subject_name}`
-        : "",
-      `${paper.exam_title} (${paper.exam_type}) - ${paper.set_name}`,
-      yearLine,
-      metaLine,
-    ]);
   }
+
 
   /*
    * ============================================================
@@ -1443,11 +1449,11 @@ export async function generateQuestionPaperPdf(
    */
 
   if (paper.instructions && !isInstitutionalRegulation) {
-    useLatinFont(doc, true);
+    useCollegeFont(doc, true);
     doc.fontSize(10).text("Instructions:");
 
-    useLatinFont(doc, false);
-    doc.fontSize(10).text(paper.instructions);
+    useCollegeFont(doc, false);
+    doc.fontSize(10.5).text(paper.instructions);
 
     doc.moveDown(0.6);
   }
@@ -1490,11 +1496,7 @@ export async function generateQuestionPaperPdf(
           )
         : null;
 
-    if (isInstitutionalRegulation) {
-      useCollegeFont(doc, true);
-    } else {
-      useLatinFont(doc, true);
-    }
+    useCollegeFont(doc, true);
 
     if (presetHeading) {
       const headingLeft = doc.page.margins.left;
@@ -1521,7 +1523,7 @@ export async function generateQuestionPaperPdf(
           align: "center",
         });
 
-      useLatinFont(doc, false);
+      useCollegeFont(doc, false, true);
 
       const ruleText =
         section.answer_rule === "answer_any"
@@ -2121,48 +2123,27 @@ export async function generateQuestionPaperPdf(
     let previousGroup: string | null = null;
 
     for (const question of sectionQuestions) {
-      checkPageBreak(doc, 40);
-
       if (
         question.internal_choice_group &&
         previousGroup &&
         question.internal_choice_group !==
           previousGroup
       ) {
-        useLatinFont(doc, true);
+        useCollegeFont(doc, true);
 
-        doc.fontSize(10).text("OR", {
+        doc.fontSize(10.5).text("(OR)", {
           align: "center",
         });
 
         doc.moveDown(0.2);
       }
 
-      const coCode =
-        question.course_outcome_id
-          ? coCodeById.get(
-              question.course_outcome_id
-            ) ?? null
-          : null;
-
-      const tags = [
-        coCode,
-        question.bloom_level,
-      ]
-        .filter(Boolean)
-        .join(", ");
-
-      useLatinFont(doc, false);
-
-      doc.fontSize(10).text(
-        `${question.question_number}. ${
-          question.question_text
-        }${
-          tags ? ` [${tags}]` : ""
-        }${question.marks === 2 ? "" : ` (${question.marks} Marks)`}`
+      renderCollegeQuestion(
+        doc,
+        `${question.question_number}. `,
+        question.question_text,
+        buildQuestionMeta(question, coCodeById)
       );
-
-      doc.moveDown(0.35);
 
       previousGroup =
         question.internal_choice_group;
@@ -2177,7 +2158,7 @@ export async function generateQuestionPaperPdf(
    * ============================================================
    */
 
-  if (isInstitutionalRegulation) {
+  {
     doc.moveDown(0.5);
 
     drawCourseOutcomeAndBloomAnalysis(

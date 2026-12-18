@@ -28,7 +28,10 @@ export async function generateAnswerKeyPdf(paperId: string): Promise<GeneratedPd
   const doc = createPdfDocument();
 
   drawReportHeader(doc, [
-    paper.department_name,
+    "AN AUTONOMOUS INSTITUTE",
+    paper.department_name
+      ? `DEPARTMENT OF ${paper.department_name.replace(/^department\s+of\s+/i, "").toUpperCase()}`
+      : "",
     subject ? `${subject.subject_code} - ${subject.subject_name}` : "",
     `${stripDemoMarkers(paper.exam_title)} (${paper.exam_type}) - ${stripDemoMarkers(paper.set_name)}`,
   ]);

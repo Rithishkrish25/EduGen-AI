@@ -108,7 +108,7 @@ export function drawReportHeader(
   lines: string[]
 ): void {
   useLatinFont(doc, true);
-  doc.fontSize(16).text("EduGen AI", { align: "center" });
+  doc.fontSize(16).text("RAMCO INSTITUTE OF TECHNOLOGY", { align: "center" });
 
   useLatinFont(doc, false);
   doc.fontSize(10);
